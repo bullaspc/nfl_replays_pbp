@@ -1476,6 +1476,22 @@ def hex_or_none(v):
     return v if isinstance(v, str) and v.startswith("#") else None
 
 
+# The play call's options, in the bar's order, with their colors.
+CALL_COLORS = {"Pass": "#4C78A8", "Run": "#F58518", "FG": "#54A24B", "Punt": "#8C8C8C"}
+
+
+def call_bar_html(shares: dict) -> str:
+    """The play call as one stacked bar: each option's share of offenses
+    (`CALL_COLORS` order), labelled inside when it's wide enough."""
+    parts = [(k, float(shares.get(k, 0) or 0)) for k in CALL_COLORS]
+    parts = [(k, v) for k, v in parts if v >= 0.005]
+    segs = "".join(
+        f'<div title="{k} {v:.0%}" style="flex:{v:.4f} 0 0;background:{CALL_COLORS[k]};color:#fff;'
+        f'font-size:12px;line-height:22px;text-align:center;overflow:hidden;white-space:nowrap">'
+        f'{f"{k} {v:.0%}" if v >= 0.14 else ""}</div>' for k, v in parts)
+    return f'<div style="display:flex;height:22px;border-radius:4px;overflow:hidden;margin:2px 0 6px">{segs}</div>'
+
+
 def timeout_pips(n: int | None, total: int = 3) -> str:
     """Timeouts left as dots, filled for each one left: ●●○."""
     if n is None:

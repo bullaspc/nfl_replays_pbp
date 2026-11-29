@@ -42,10 +42,10 @@ from replay_core import (
     clock_stops, plays_left, snap_wp_state, three_and_out, timeouts_left,
     PASS_MARGIN_BINS, PASS_PHASES, PASS_STOP_SHARE, after_three_and_out, pass_phase, pass_rate, runoff_secs,
     FOURTH_OPTIONS, FOURTH_TOSS_UP, fourth_down_calls, fourth_down_summary, fourth_down_table, fourth_situations,
-    snap_fourth_situation, coach_lean_label, coach_probs, coach_table, _zone,
+    snap_fourth_situation, coach_lean_label, coach_probs, coach_table, _zone, last_play,
 )
 from views import (draft_note, 
-    MATCHUP_TINTS, build_plays_df, drive_field_figure, hex_or_none, keep_screen_awake,
+    MATCHUP_TINTS, build_plays_df, call_bar_html, drive_field_figure, hex_or_none, keep_screen_awake,
     logo_img, mobile_css, momentum_figure, pass_tendency_figure, section_nav, plays_table, run_tendency_figure, smap, style_drive_chart,
     stat_table, style_chart_table, style_defense_table, style_fourth_downs, style_fourth_summary, style_kick_log, style_kicking_table, style_line_table, style_matchup_table, style_player_table,
     style_play_splits, style_scoring_timeline, style_series_table, style_sr_table, style_stat_table, ticker_html, time_bar_html,
@@ -1276,7 +1276,37 @@ if _snap is not None:
     # The call teams make here: a trailing offense throws more, the later it gets.
     _down, _dist = (1, 10.0) if _snap.kickoff else (_snap.down, _snap.ydstogo)
     _p = pass_rate(_pass_rates, _down, _dist, _lead, _snap.qtr, _h)
-    if _p is not None:
+    # On 4th down (and the half's last play, any down) the call is go, kick or
+    # punt first: the coach model's chances, the team's coach where it has
+    # him, with going split into pass and run at the table's rate.
+    _kick_call = None
+    if _p is not None and not _snap.kickoff and (_snap.down == 4 or last_play(_snap)):
+        _roof_c = revealed["roof"].dropna().iloc[-1] if revealed["roof"].notna().any() else None
+        _sit_c = snap_fourth_situation(_snap, _roof_c)
+        _wp_c = league.fourth_down_wp(_sit_c) if not _sit_c.empty else None
+        _cm_c = leagues.coach_model()
+        if _wp_c is not None and _cm_c is not None and not (last_play(_snap) and _snap.qtr == 4 and _lead > 0):
+            _side_c = "home_coach" if _P == home else "away_coach"
+            _coach_c = (revealed[_side_c].dropna().iloc[0]
+                        if _side_c in revealed.columns and revealed[_side_c].notna().any() else None)
+            _coach_c = _coach_c if _coach_c in _cm_c["coaches"] else None
+            _pc = coach_probs(pd.concat([_sit_c, _wp_c], axis=1), _cm_c, _coach_c).iloc[0]
+            _kick_call = ({"Pass": _pc["Go"] * _p, "Run": _pc["Go"] * (1 - _p), "FG": _pc["FG"], "Punt": _pc["Punt"]},
+                          _coach_c)
+    if _kick_call is not None:
+        _shares, _coach_c = _kick_call
+        _top = sorted(((k, v) for k, v in _shares.items() if v >= 0.005), key=lambda t: -t[1])
+        st.markdown("Play call: " + " · ".join((f"**{k} {v:.0%}**" if i == 0 else f"{k} {v:.0%}")
+                                                for i, (k, v) in enumerate(_top)))
+        st.markdown(call_bar_html(_shares), unsafe_allow_html=True)
+        st.caption(f"What {_coach_c or 'the average coach'} does in spots like this (go, kick or punt: "
+                   "distance, field position, score, clock and what going would gain, NFL 2019–2025"
+                   + (", his own lean on the average coach's" if _coach_c else "")
+                   + f"); going for it split by how often offenses pass on "
+                   + f"{_down}{'st' if _down == 1 else 'nd' if _down == 2 else 'rd' if _down == 3 else 'th'} & "
+                   + ("1–2" if _dist <= 2 else "3–6" if _dist <= 6 else "7–10" if _dist <= 10 else "11+")
+                   + f" ({_p:.0%}).")
+    elif _p is not None:
         _phase = PASS_PHASES[pass_phase(_snap.qtr, _h)]
         _dist_label = "1–2" if _dist <= 2 else "3–6" if _dist <= 6 else "7–10" if _dist <= 10 else "11+"
         st.markdown(f"Play call: **{_p:.0%} pass** · {1 - _p:.0%} run")
