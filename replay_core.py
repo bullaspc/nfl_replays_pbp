@@ -4753,6 +4753,28 @@ def coach_lean_label(lean: dict | None, zone: str | None = None) -> str:
     return f"at {r:.1f}× the average coach's odds"
 
 
+COACH_PICK_MIN_DOWNS = 300  # the Compare a coach pickers: enough 4th downs to trust the lean
+COACH_PICK_LEAN = 1.2       # ... and a lean at least this far from the average (×, or 1/× below it)
+
+
+def coach_picks(model: dict) -> list[str]:
+    """The coaches the Compare a coach pickers offer: `COACH_PICK_MIN_DOWNS`+
+    4th downs and odds of going for it at least `COACH_PICK_LEAN`× the
+    average coach's, or 1/that below them; most aggressive first."""
+    out = []
+    for name, c in model["coaches"].items():
+        r = float(np.exp(c["go"]))
+        if c["downs"] >= COACH_PICK_MIN_DOWNS and (r >= COACH_PICK_LEAN or r <= 1 / COACH_PICK_LEAN):
+            out.append((r, name))
+    return [n for _, n in sorted(out, reverse=True)]
+
+
+def coach_pick_label(model: dict, name: str) -> str:
+    """A picker option: "Dan Campbell · goes for it 1.9×"."""
+    c = model["coaches"].get(name)
+    return name if not c else f"{name} · goes for it {np.exp(c['go']):.1f}×"
+
+
 def coach_table(model: dict, min_downs: int = COACH_MIN_DOWNS) -> pd.DataFrame:
     """Every coach with `min_downs`+ 4th downs: Seasons, 4th downs, Go %,
     Expected go % (the league model in his spots), Go odds × (his lean),

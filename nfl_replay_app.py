@@ -43,6 +43,7 @@ from replay_core import (
     PASS_MARGIN_BINS, PASS_PHASES, PASS_STOP_SHARE, after_three_and_out, pass_phase, pass_rate, runoff_secs,
     FOURTH_OPTIONS, FOURTH_TOSS_UP, fourth_down_calls, fourth_down_summary, fourth_down_table, fourth_situations,
     snap_fourth_situation, coach_lean_label, coach_probs, coach_table, _zone, last_play,
+    coach_picks, coach_pick_label,
 )
 from views import (draft_note, 
     MATCHUP_TINTS, build_plays_df, call_bar_html, drive_field_figure, hex_or_none, keep_screen_awake,
@@ -1367,7 +1368,7 @@ if _snap is not None:
                     _own = (revealed[_side].dropna().iloc[0]
                             if _side in revealed.columns and revealed[_side].notna().any() else None)
                     _spot = pd.concat([_sit4, _wp4], axis=1)
-                    _known = list(coach_table(_cm).index)
+                    _known = coach_picks(_cm)
                     # Drawn on 4th downs only, so the pick is kept in a key of its own between them.
                     if "_coach_pick" not in st.session_state and st.session_state.get("_coach_keep") in _known:
                         st.session_state["_coach_pick"] = st.session_state["_coach_keep"]
@@ -1499,12 +1500,15 @@ if not hide_wp and not revealed.empty:
             _cm4 = leagues.coach_model()
             _cmp4 = None
             if _cm4 is not None:
-                _known4 = list(coach_table(_cm4).index)
+                _known4 = coach_picks(_cm4)
                 # Starts at the next snap's pick, if one was made; its own key after that.
                 if "_coach_recap" not in st.session_state and st.session_state.get("_coach_keep") in _known4:
                     st.session_state["_coach_recap"] = st.session_state["_coach_keep"]
                 _cmp4 = st.selectbox("Compare a coach", ["—", *_known4], key="_coach_recap",
-                                     help="What another head coach (2019–2025) usually does on each of these 4th downs.")
+                                     format_func=lambda n: n if n == "—" else coach_pick_label(_cm4, n),
+                                     help="What another head coach usually does on each of these 4th downs: "
+                                          "the ones with 300+ 4th downs (2019–2025) who go for it clearly "
+                                          "more or less than the average coach, most aggressive first.")
                 _cmp4 = None if _cmp4 == "—" else _cmp4
             stat_table(style_fourth_downs(fourth_down_table(_calls4, _cm4, _cmp4)), hide_index=True)
             _sum4 = fourth_down_summary(_calls4)
