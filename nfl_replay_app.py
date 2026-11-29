@@ -1311,7 +1311,7 @@ if _snap is not None:
         _phase = PASS_PHASES[pass_phase(_snap.qtr, _h)]
         _dist_label = "1–2" if _dist <= 2 else "3–6" if _dist <= 6 else "7–10" if _dist <= 10 else "11+"
         st.markdown(f"Play call: **{_p:.0%} pass** · {1 - _p:.0%} run")
-        st.progress(_p)
+        st.markdown(call_bar_html({"Pass": _p, "Run": 1 - _p}), unsafe_allow_html=True)
         st.caption(f"How often {league.name if league.key == 'NFL' else 'FBS'} offenses pass on "
                    f"{_down}{'st' if _down == 1 else 'nd' if _down == 2 else 'rd' if _down == 3 else 'th'} "
                    f"& {_dist_label}, {_margin_label(_lead)}, {_phase}"
