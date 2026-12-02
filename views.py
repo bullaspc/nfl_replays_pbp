@@ -1504,6 +1504,31 @@ def logo_img(team: str, logos: dict[str, str]) -> str:
     return f"<img src='{url}' alt='{team}' style='height:clamp(36px,9vw,64px);width:auto'>" if url else ""
 
 
+def scoreboard_html(away: str, home: str, away_score: int, home_score: int,
+                    names: dict[str, str], logos: dict[str, str], records: dict[str, str],
+                    record_tip: str, status: str, ball: str | None = None) -> str:
+    """The replay dock's scoreboard: each team's logo, name and record around
+    the score, the period and clock (or Final) under the score, and 🏈 by the
+    team with the ball next. One flex row, the score centered; on a phone the
+    names give way to abbreviations (`_MOBILE_CSS`), so it stays one line.
+    `records`: team → its record line (records.record_line())."""
+    def side(team: str, is_home: bool) -> str:
+        ball_html = "<span class='sb-ball' title='Has the ball next'>🏈</span>" if team == ball else ""
+        name = (f"<span class='sb-full'>{escape(names.get(team, team))}</span>"
+                f"<span class='sb-abbr'>{escape(team)}</span>")
+        name = f"<div class='sb-name'>{ball_html + name if is_home else name + ball_html}</div>"
+        rec = (f"<div class='sb-rec' title='{escape(record_tip, quote=True)}'>{escape(records[team])}</div>"
+               if team in records else "")
+        url = logos.get(team)
+        img = f"<img class='sb-logo' src='{escape(url, quote=True)}' alt='{escape(team)}'>" if url else ""
+        text = f"<div class='sb-team'>{name}{rec}</div>"
+        return (f"<div class='sb-side sb-{'home' if is_home else 'away'}'>"
+                f"{text + img if is_home else img + text}</div>")
+    return (f"<div class='sb'>{side(away, False)}<div class='sb-mid'>"
+            f"<div class='sb-score'>{away_score}<span class='sb-dash'>–</span>{home_score}</div>"
+            f"<div class='sb-status'>{escape(status)}</div></div>{side(home, True)}</div>")
+
+
 def time_bar_html(frac: float, fill: str, in_ot: bool) -> str:
     """Track showing position within the game. Nothing past `frac` is drawn:
     no scoring marks, no play density, no total play count — any of those would
@@ -1520,7 +1545,7 @@ def time_bar_html(frac: float, fill: str, in_ot: bool) -> str:
                     f'background:{fill};margin-left:4px"></div>')
         ot_label = '<div style="flex:0 0 12%;margin-left:4px;text-align:center">OT</div>'
     return f"""
-<div style="display:flex;align-items:center;margin:0.2rem 0 0.2rem 0">
+<div class="tb" style="display:flex;align-items:center;margin:0.2rem 0 0.2rem 0">
   <div style="flex:1 1 auto;position:relative;height:12px;border-radius:6px;
               background:rgba(128,128,128,0.22);overflow:hidden">
     <div style="position:absolute;left:0;top:0;bottom:0;width:{pct:.3f}%;
@@ -1528,7 +1553,7 @@ def time_bar_html(frac: float, fill: str, in_ot: bool) -> str:
     {ticks}
   </div>{ot_track}
 </div>
-<div style="display:flex;font-size:0.72rem;opacity:0.6;margin-bottom:0.2rem">
+<div class="tb-labels" style="display:flex;font-size:0.72rem;opacity:0.6;margin-bottom:0.2rem">
   <div style="flex:1 1 auto;display:flex">
     <div style="flex:1">Q1</div><div style="flex:1">Q2</div>
     <div style="flex:1">Q3</div><div style="flex:1">Q4</div>
@@ -1600,10 +1625,11 @@ def ticker_html(games: list[TickerGame]) -> str:
 # - page_head (title + tagline): on a phone (640px, where Streamlit stacks
 #   columns too), a smaller title and no tagline, so the score and time bar
 #   show on the first screen;
-# - stepbar (the replay's step buttons, one row with wrap=False): its columns
-#   lose Streamlit's 8rem minimum, which would push the row past a phone's
-#   edge, and below 680px of its own width (a phone, or a tablet with the
-#   sidebar open) the buttons show their icons alone;
+# - stepbar (the replay's step buttons, one row with wrap=False, in the
+#   dock's right column): its columns lose Streamlit's 8rem minimum, which
+#   would push the row past a phone's edge, and below 540px of its own width
+#   (a phone, a tablet, a narrow window with the sidebar open) the buttons
+#   show their icons alone;
 # - row_* (other wrap=False rows: the Recent plays pager, Game management's
 #   two team cards): no narrower than their content instead of 8rem, so they
 #   stay one row on a phone. Streamlit gives a wrap=False row overflow:auto,
@@ -1612,6 +1638,14 @@ def ticker_html(games: list[TickerGame]) -> str:
 #   scrolled inside them, not the page), so these rows don't clip or scroll.
 # - .secnav (section_nav()'s links): its element sticks under Streamlit's
 #   header, and a section it scrolls to stops below it (scroll-margin).
+# - dock (the replay's scoreboard, time bar, step buttons and area switcher):
+#   sticks under Streamlit's header on the page's background, so the buttons
+#   are always at hand. The keyed block sits in a layout wrapper exactly as
+#   tall as itself, which a sticky child couldn't move in, so the wrapper is
+#   what sticks (or the block itself, should a Streamlit version render it
+#   without the wrapper). On a phone the scoreboard (scoreboard_html()) shows
+#   abbreviations, the time bar drops its quarter labels and the area
+#   switcher its icons, to keep the dock short.
 _MOBILE_CSS = """<style>
 [data-testid="stElementContainer"]:has(.secnav) { position: sticky; top: 3.75rem; z-index: 99; }
 [data-testid="stMain"] [id] { scroll-margin-top: 6.5rem; }
@@ -1625,9 +1659,45 @@ _MOBILE_CSS = """<style>
 [class*="st-key-row_"] [data-testid="stColumn"] { min-width: min-content; }
 .st-key-stepbar [data-testid="stHorizontalBlock"],
 [class*="st-key-row_"] [data-testid="stHorizontalBlock"] { overflow: visible; }
-@container (max-width: 680px) {
+@container (max-width: 540px) {
   .st-key-stepbar button [data-testid="stMarkdownContainer"] { display: none; }
   .st-key-stepbar button { padding-left: 0; padding-right: 0; min-width: 0; }
+}
+[data-testid="stLayoutWrapper"]:has(> .st-key-dock),
+[data-testid="stVerticalBlock"] > .st-key-dock {
+  position: sticky; top: 3.75rem; z-index: 99; background: __PAGE_BG__;
+  padding: 0.2rem 0 0.5rem; border-bottom: 1px solid rgba(128, 128, 128, 0.3);
+}
+.st-key-dock, .st-key-dock [data-testid="stHorizontalBlock"] { gap: 0.4rem; }
+.st-key-dock [data-testid="stVerticalBlock"] { gap: 0.4rem; }
+.st-key-dock [data-testid="stMarkdownContainer"] { margin-bottom: 0; }
+.sb { display: flex; align-items: center; justify-content: center; gap: 0.6rem; }
+.sb-side { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 0.5rem; }
+.sb-away { justify-content: flex-end; text-align: right; }
+.sb-home { justify-content: flex-start; text-align: left; }
+.sb-logo { height: 2.6rem; width: auto; flex: 0 0 auto; }
+.sb-name { font-size: 1.2rem; font-weight: 700; line-height: 1.15; }
+.sb-abbr { display: none; }
+.sb-ball { font-size: 0.75em; margin: 0 0.3em; }
+.sb-rec { font-size: 0.75rem; opacity: 0.7; white-space: nowrap; }
+.sb-mid { flex: 0 0 auto; text-align: center; }
+.sb-score { font-size: 1.9rem; font-weight: 700; line-height: 1.1; white-space: nowrap;
+            font-variant-numeric: tabular-nums; }
+.sb-dash { opacity: 0.45; margin: 0 0.25em; }
+.sb-status { font-size: 0.8rem; opacity: 0.75; white-space: nowrap; }
+@media (max-width: 640px) {
+  .sb-full { display: none; }
+  .sb-abbr { display: inline; }
+  .sb-logo { height: 1.9rem; }
+  .sb-name { font-size: 1rem; }
+  .sb-score { font-size: 1.5rem; }
+  .sb-rec { font-size: 0.68rem; }
+  .st-key-dock .tb { margin: 0.1rem 0 0 !important; }
+  .st-key-dock .tb > div { height: 6px !important; }
+  .st-key-dock .tb-labels { display: none !important; }
+  .st-key-stepbar button { min-height: 2.25rem; }
+  .st-key-_area span:has(> [data-testid="stIconMaterial"]) { display: none; }
+  .st-key-_area button { padding-left: 0.3rem; padding-right: 0.3rem; }
 }
 </style>"""
 
@@ -1648,7 +1718,7 @@ def section_nav(links: list[tuple[str, str]]) -> None:
 
 def mobile_css() -> None:
     """The phone layout's CSS (`_MOBILE_CSS`); takes no space on the page."""
-    st.html(_MOBILE_CSS)
+    st.html(_MOBILE_CSS.replace("__PAGE_BG__", _page_bg()))
 
 
 def keep_screen_awake(enabled: bool) -> None:

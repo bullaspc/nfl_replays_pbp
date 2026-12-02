@@ -17,7 +17,6 @@ Run with:
     streamlit run nfl_replay_app.py
 """
 
-import html
 import os
 import time
 
@@ -47,7 +46,7 @@ from replay_core import (
 )
 from views import (draft_note, 
     MATCHUP_TINTS, build_plays_df, call_bar_html, drive_field_figure, hex_or_none, keep_screen_awake,
-    logo_img, mobile_css, momentum_figure, pass_tendency_figure, section_nav, plays_table, run_tendency_figure, smap, style_drive_chart,
+    mobile_css, momentum_figure, pass_tendency_figure, plays_table, run_tendency_figure, scoreboard_html, smap, style_drive_chart,
     stat_table, style_chart_table, style_defense_table, style_fourth_downs, style_fourth_summary, style_kick_log, style_kicking_table, style_line_table, style_matchup_table, style_player_table,
     style_play_splits, style_scoring_timeline, style_series_table, style_sr_table, style_stat_table, ticker_html, time_bar_html,
     timeout_pips,
@@ -253,9 +252,9 @@ with st.sidebar:
                      "game you've already watched. Uncheck to replay it spoiler-free.")
     full_game = st.session_state["_v_full"]
     if full_game:
-        st.caption("Every play is unlocked: the final score and all the stats, plus the "
-                   "game's charting (Blitz %, Under C %, …) under the Boxscore. Uncheck "
-                   "to replay the game spoiler-free.")
+        st.caption("Every play is unlocked: the final score and all the stats, plus each "
+                   "team's rank for the game's charting (Blitz %, Under C %, …) in Teams → "
+                   "Charting. Uncheck to replay the game spoiler-free.")
     follow_live = (not full_game and live_open
                    and st.session_state.get("_v_follow", _url.get("follow") == "1"))
     live_delay = st.session_state.get("_v_delay", _url_int("delay", 45, 0, 180)) if follow_live else 0
@@ -309,7 +308,7 @@ with st.sidebar:
     _every = _url_int("every", 30, 30, 90)
     refresh_interval = st.session_state.get("_v_every", _every if _every in INTERVALS else 30)
     if not full_game:
-        st.caption("Follow live and Auto-advance: **Playback**, under the time bar.")
+        st.caption("Follow live and Auto-advance: **Playback**, under the step buttons.")
     auto_tick = 0
     # debounce=False on every timer: debounced, the component restarts its
     # countdown each time the page redraws it, and the fragments below redraw
@@ -456,13 +455,24 @@ st.session_state["_cursor_idx"] = cursor_idx
 st.session_state["_cursor_anchor"] = (cursor_anchor(timeline, cursor_idx),
                                       cursor_anchor(timeline, cursor_max))
 
+# ---------- Areas ----------
+# The sections, grouped by what they answer, one area at a time: the dock's
+# switcher picks it and only that area is built. Players isn't offered with
+# Hide player leaders. A new session starts in the URL's area.
+AREAS = {"Game": ":material/scoreboard:", "Plays": ":material/format_list_bulleted:",
+         "Flow": ":material/show_chart:", "Teams": ":material/groups:",
+         "Players": ":material/person:", "AI": ":material/auto_awesome:"}
+_areas = [a for a in AREAS if not (a == "Players" and hide_leaders)]
+if st.session_state.get("_area") not in _areas:
+    st.session_state["_area"] = _url.get("area") if _url.get("area") in _areas else _areas[0]
+
 
 def _save_url() -> None:
     """Write the selection and the cursor anchors to the URL (see "Saved
     position" at the top). Only when they change: each write reaches the
     browser."""
     params = {"league": league_name, "season": str(season), "game": str(game_id),
-              "margin": str(safety_margin)}
+              "margin": str(safety_margin), "area": st.session_state["_area"]}
     if follow_live:
         params |= {"follow": "1", "delay": str(live_delay)}
     else:
@@ -539,52 +549,6 @@ def _ticker() -> None:
 if not hide_ticker:
     _ticker()
 
-# One flex row, so the scoreboard stays a single compact line on phones
-# (st.columns would stack the logos and score vertically there). Only a long
-# name ("Florida International") wraps, between words; the score never does.
-_name_css = ("font-size:clamp(0.95rem,4.2vw,2rem);font-weight:700;line-height:1.15;"
-             "flex:0 1 auto")
-# The record goes under the name, smaller and lighter ("7-3, 5-2 Big Ten").
-_rec_css = "font-size:clamp(0.7rem,3vw,0.95rem);font-weight:400;opacity:0.7;margin-top:2px"
-
-
-def _team_title(team: str) -> str:
-    rec = (f"<div style='{_rec_css}' title='{html.escape(_record_tip, quote=True)}'>"
-           f"{html.escape(records.record_line(_records[team]))}</div>"
-           if team in _records else "")
-    return f"{html.escape(_names.get(team, team))}{rec}"
-
-
-st.markdown(
-    "<div style='display:flex;align-items:center;justify-content:center;"
-    "gap:clamp(6px,2.5vw,20px);margin:0.25rem 0 0.5rem'>"
-    f"{logo_img(away, team_logos)}"
-    f"<div style='{_name_css};text-align:right'>{_team_title(away)}</div>"
-    f"<div style='font-size:clamp(1.3rem,6vw,2.4rem);font-weight:700;white-space:nowrap'>"
-    f"{away_score} — {home_score}</div>"
-    f"<div style='{_name_css};text-align:left'>{_team_title(home)}</div>"
-    f"{logo_img(home, team_logos)}</div>",
-    unsafe_allow_html=True)
-
-st.markdown(
-    f"<div style='text-align:center;font-size:1.1rem;opacity:0.8;margin-bottom:0.5rem'>"
-    f"{period_label(qtr_now)}"
-    # College overtime has no clock to show.
-    f"{'' if qtr_now >= 5 and game_clock == '—' else ' · ' + game_clock}</div>",
-    unsafe_allow_html=True)
-
-# ---------- Play-by-play time bar ----------
-_bar_fill = "#4c78a8"
-_in_ot = False
-if cursor_idx >= 0:
-    _cur_row = pbp_game.iloc[cursor_idx]
-    _bar_fill = (hex_or_none(team_colors.get(_cur_row["posteam"]))
-                 or hex_or_none(team_colors.get(home))
-                 or _bar_fill)
-    _in_ot = pd.notna(_cur_row["qtr"]) and int(_cur_row["qtr"]) >= 5
-st.markdown(time_bar_html(elapsed_s / 3600.0, _bar_fill, _in_ot), unsafe_allow_html=True)
-
-
 def _move_cursor(idx: int, unlock: bool = False) -> None:
     """Move the cursor and rerun. Only `unlock` raises the ceiling — advancing the
     reveal is always an explicit act, never a side effect of scrubbing."""
@@ -610,6 +574,72 @@ def _drive_end(cur: int) -> int:
         j += 1
     return j
 
+# How far the ▶ buttons may go on a game still being played:
+# - Follow live: only to what has aired (`cursor_max`). Past it are plays the
+#   delay is holding back, and a tap would show them early.
+# - Otherwise ▶▶ Next drive waits for the drive to end. The feed's last drive
+#   is still going, so its "end" would be ESPN's newest play, maybe several
+#   plays past the broadcast. ▶ Next play still steps one play at a time.
+_step_max = cursor_max if follow_live else last_idx
+_drive_to = min(_drive_end(cursor_idx), _step_max) if cursor_idx < _step_max else cursor_idx
+_drive_open = (source == "live" and live_state != "post" and not follow_live
+               and _drive_to == last_idx)
+
+# ---------- The dock ----------
+# The scoreboard, the time bar, the step buttons and the area switcher, in one
+# block that sticks under Streamlit's header while the page scrolls
+# (views._MOBILE_CSS), so moving through the game is a tap away from anywhere
+# on the page. On a phone its two columns stack: the score and the time bar,
+# then the buttons (icons alone) and the areas.
+# The next snap, estimated from the last revealed play only (next_snap(), never
+# the row after it): who has the ball next in the scoreboard, and Game
+# management's estimates.
+_snap = next_snap(revealed, league.clock)
+_status = (f"Final{'/' + period_label(qtr_now) if qtr_now >= 5 else ''}" if _final
+           # College overtime has no clock to show.
+           else period_label(qtr_now) + ("" if qtr_now >= 5 and game_clock == "—" else " · " + game_clock))
+_bar_fill = "#4c78a8"
+_in_ot = False
+if cursor_idx >= 0:
+    _cur_row = pbp_game.iloc[cursor_idx]
+    _bar_fill = (hex_or_none(team_colors.get(_cur_row["posteam"]))
+                 or hex_or_none(team_colors.get(home))
+                 or _bar_fill)
+    _in_ot = pd.notna(_cur_row["qtr"]) and int(_cur_row["qtr"]) >= 5
+with st.container(key="dock"):
+    _d_score, _d_ctrl = st.columns([1, 1.4], vertical_alignment="center")
+    with _d_score:
+        st.markdown(scoreboard_html(away, home, away_score, home_score, _names, team_logos,
+                                    {t: records.record_line(r) for t, r in _records.items()},
+                                    _record_tip, _status,
+                                    ball=_snap.posteam if _snap is not None and not _final else None),
+                    unsafe_allow_html=True)
+        st.markdown(time_bar_html(elapsed_s / 3600.0, _bar_fill, _in_ot), unsafe_allow_html=True)
+    with _d_ctrl:
+        # One row on a phone too (wrap=False), where mobile_css() shows the icons
+        # alone. The icons are the glyphs the captions and help texts name.
+        with st.container(key="stepbar"):
+            _b1, _b2, _b3, _b4, _b5 = st.columns(5, wrap=False)
+        if _b1.button("Start", icon=":material/skip_previous:", key="bar_start", width='stretch',
+                      disabled=cursor_idx <= 0):
+            _move_cursor(0)
+        if _b2.button("Prev", icon=":material/arrow_left:", key="bar_prev", width='stretch',
+                      disabled=cursor_idx <= 0):
+            _move_cursor(cursor_idx - 1)
+        if _b3.button("Next play", icon=":material/play_arrow:", key="bar_next", width='stretch',
+                      disabled=cursor_idx >= _step_max):
+            _move_cursor(cursor_idx + 1, unlock=True)
+        if _b4.button("Next drive", icon=":material/fast_forward:", key="bar_drive", width='stretch',
+                      disabled=cursor_idx >= _step_max or _drive_open,
+                      help="This drive is still being played: step through it with ▶ Next play."
+                           if _drive_open else None):
+            _move_cursor(_drive_to, unlock=True)
+        if _b5.button("Catch up", icon=":material/skip_next:", key="bar_catchup", width='stretch',
+                      disabled=cursor_idx >= cursor_max):
+            _move_cursor(cursor_max)
+        st.segmented_control("Area", _areas, key="_area", required=True,
+                             format_func=lambda a: f"{AREAS[a]} {a}",
+                             label_visibility="collapsed", width="stretch")
 
 # max_value is the spoiler gate: the slider physically cannot reach a play you
 # haven't unlocked, so scrubbing is free but advancing needs a button.
@@ -623,39 +653,6 @@ if cursor_max >= 1:
                            "of the broadcast.")
     if _pick - 1 != cursor_idx:
         _move_cursor(_pick - 1)
-
-# How far the ▶ buttons may go on a game still being played:
-# - Follow live: only to what has aired (`cursor_max`). Past it are plays the
-#   delay is holding back, and a tap would show them early.
-# - Otherwise ▶▶ Next drive waits for the drive to end. The feed's last drive
-#   is still going, so its "end" would be ESPN's newest play, maybe several
-#   plays past the broadcast. ▶ Next play still steps one play at a time.
-_step_max = cursor_max if follow_live else last_idx
-_drive_to = min(_drive_end(cursor_idx), _step_max) if cursor_idx < _step_max else cursor_idx
-_drive_open = (source == "live" and live_state != "post" and not follow_live
-               and _drive_to == last_idx)
-
-# One row on a phone too (wrap=False), where mobile_css() shows the icons
-# alone. The icons are the glyphs the captions and help texts name.
-with st.container(key="stepbar"):
-    _b1, _b2, _b3, _b4, _b5 = st.columns(5, wrap=False)
-if _b1.button("Start", icon=":material/skip_previous:", key="bar_start", width='stretch',
-              disabled=cursor_idx <= 0):
-    _move_cursor(0)
-if _b2.button("Prev", icon=":material/arrow_left:", key="bar_prev", width='stretch',
-              disabled=cursor_idx <= 0):
-    _move_cursor(cursor_idx - 1)
-if _b3.button("Next play", icon=":material/play_arrow:", key="bar_next", width='stretch',
-              disabled=cursor_idx >= _step_max):
-    _move_cursor(cursor_idx + 1, unlock=True)
-if _b4.button("Next drive", icon=":material/fast_forward:", key="bar_drive", width='stretch',
-              disabled=cursor_idx >= _step_max or _drive_open,
-              help="This drive is still being played: step through it with ▶ Next play."
-                   if _drive_open else None):
-    _move_cursor(_drive_to, unlock=True)
-if _b5.button("Catch up", icon=":material/skip_next:", key="bar_catchup", width='stretch',
-              disabled=cursor_idx >= cursor_max):
-    _move_cursor(cursor_max)
 
 if cursor_idx >= 0:
     _r = pbp_game.iloc[cursor_idx]
@@ -674,12 +671,11 @@ if cursor_idx >= 0:
     if _q <= 4:  # overtime's place on the timeline isn't real game minutes
         _bits.append(f"⏱ {elapsed_s / 60:.1f} game min "
                      f"(≈ {elapsed_s / GAME_SECONDS * league.broadcast_minutes:.0f} broadcast min)")
-    st.caption(" · ".join(_bits))
+    _position = " · ".join(_bits)
 else:
-    st.caption("Kickoff — nothing revealed yet. "
-               + ("Plays show up here as they air." if follow_live
-                  else "Press **▶ Next play** to begin."))
-
+    _position = ("Kickoff — nothing revealed yet. "
+                 + ("Plays show up here as they air." if follow_live
+                    else "Press **▶ Next play** to begin."))
 
 def _playback() -> None:
     """Follow live (and its delay) or Auto-advance (and its interval), next to
@@ -718,7 +714,7 @@ def _ask_follow_live() -> None:
                       min_value=0, max_value=180, value=_url_int("delay", 45, 0, 180),
                       step=5, help="Cable is usually close to live; streaming apps "
                                    "often run 30–90s behind.")
-    st.caption("You can change this any time under **Playback**, below the time bar.")
+    st.caption("You can change this any time under **Playback**, below the step buttons.")
     yes, no = st.columns(2)
     if yes.button("Follow live", type="primary", use_container_width=True):
         # The toggle's own key; the delay slider isn't drawn until Follow live is
@@ -740,8 +736,11 @@ if (live_open and not follow_live and not full_game and not _full_asking
     if _url.get("game") != game_id:
         _ask_follow_live()
 
-if not full_game:
-    _playback()
+# Where the cursor is, with Playback beside it (under it on a narrow phone).
+with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+    st.caption(_position)
+    if not full_game:
+        _playback()
 
 # ---------- Reveal gate ----------
 if blur_until_ready:
@@ -757,20 +756,7 @@ if blur_until_ready:
         st.session_state.revealed_ok = False
         st.rerun()
 
-st.divider()
-
-# ---------- Section links ----------
-# One row of links to the sections, sticky under Streamlit's header
-# (mobile_css()), so a section is a tap away from anywhere on the page.
-section_nav([("Score", "boxscore"), ("Plays", "plays"), ("Clock", "game-management"),
-             ("Drives", "drive-chart"), ("Stats", "team-stats"), ("Situations", "situational"),
-             ("Kicking", "kicking"), ("Line", "line-play"), ("Tendencies", "tendencies")]
-            + ([] if full_game else [("Charting", "charting")])
-            + ([] if hide_leaders else [("Players", "player-leaders")])
-            + ([] if hide_wp else [("WP", "momentum")]) + [("Booth", "booth")])
-
-# ---------- Boxscore ----------
-st.subheader("Boxscore", anchor="boxscore")
+# The Charting table and its notes (the Teams area's Charting tab).
 def _charting_block(ranks: bool = False):
     """The Charting table and its notes (here under the Boxscore in Full game,
     else in the Charting section), from the side the Offense / Defense control
@@ -781,7 +767,7 @@ def _charting_block(ranks: bool = False):
         st.caption("No snaps yet.")
         return
     _side = st.segmented_control("Side", list(CHART_SIDES), default="Offense", key="_chart_side",
-                                 label_visibility="collapsed") or "Offense"
+                                 label_visibility="collapsed", persist_state="page") or "Offense"
     _defense = _side == "Defense"
     _own = None
     if ranks:
@@ -821,803 +807,778 @@ def _charting_block(ranks: bool = False):
                "games from 2022 on, a day or two after they're played; it shows up here once FTN "
                "has charted this one."))
 
+_area = st.session_state["_area"]
 
-# Team names: the boxscore is narrow enough for them on a phone.
-_box = boxscore(revealed, home, away)
-stat_table(_box.assign(Team=lambda b: b["Team"].map(lambda t: _names.get(t, t))),
-           hide_index=True)
-# Full game only: every play is unlocked then, so the game's Charting sits with
-# the score and the Charting section below is left out.
-if full_game:
-    st.markdown("**Charting**")
-    _charting_block(ranks=True)
+# ---------- Game ----------
+# Where the game stands: the score by quarter next to its key numbers, the
+# scoring plays, the drive under way, then the clock, the timeouts and the
+# next call (Game management).
+# The Teams area's Stats rows shown here, for a look at the game in one table.
+KEY_STAT_ROWS = ["Total Yds", "Yds/Play", "EPA/play", "Pass EPA/play", "Rush EPA/play",
+                 "3rd Down %", "Turnovers", "TOP"]
+if _area == "Game":
+    _g_box, _g_key = st.columns([1.25, 1])
+    with _g_box:
+        st.subheader("Boxscore", anchor="boxscore")
+        # Team names: the boxscore is narrow enough for them on a phone.
+        _box = boxscore(revealed, home, away)
+        stat_table(_box.assign(Team=lambda b: b["Team"].map(lambda t: _names.get(t, t))),
+                   hide_index=True)
+        # ---------- Scoring timeline ----------
+        # Collapsed; the label counts the revealed scores.
+        _stl_df = scoring_timeline(revealed, home, away) if not revealed.empty else pd.DataFrame()
+        with st.expander(f"Scoring timeline ({len(_stl_df)})", expanded=False, key="_exp_scoring"):
+            if not _stl_df.empty:
+                _stl_cols = ["Q", "Clock", "Team", "Type", "Score"]
+                if not hide_descriptions:
+                    _stl_cols = ["Q", "Clock", "Team", "Type", "Score", "Description"]
+                stat_table(style_scoring_timeline(_stl_df[_stl_cols]), hide_index=True)
+            elif revealed.empty:
+                st.caption("No plays revealed yet.")
+            else:
+                st.caption("No scores yet.")
+    with _g_key:
+        st.subheader("Key stats", anchor="key-stats")
+        _key = team_stats(revealed, home, away)
+        stat_table(style_stat_table(_key.loc[[r for r in KEY_STAT_ROWS if r in _key.index]], away, home,
+                                    leagues.stat_baselines(league, season), final=_final))
+        st.caption(f"Colors show percentile vs {league.baseline_label} (game totals once the game "
+                   "is over) · every stat: **Teams** → Stats")
 
-# ---------- Spoiler-free preview ----------
-# The Matchup page's preview of this game, written from the season before it:
-# leagues.pregame() takes only the weeks ahead of the game's own, so nothing
-# of this game or later ones can show, and it doesn't depend on the cursor.
-# The job runs as the game summary's does (on_click records the request, the
-# first run to get here builds the context and starts the worker, a fragment
-# polls for the result), under its own `_pv_` keys.
-_PREGAME_POLL_SECS = 3
-_providers = game_summary.configured_providers(_setting)
-_pv_key = (league.name, season, game_id)
-_pv_job = st.session_state.get("_pv_job")
-if st.session_state.get("_pv_requested") not in (None, _pv_key) or (
-        _pv_job is not None and "_pv_requested" in st.session_state):
-    del st.session_state["_pv_requested"]
-st.markdown("**🔮 Before kickoff** · spoiler-free preview")
-if not _providers:
-    st.caption("Add `MOONSHOT_API_KEY` (Kimi) or `ANTHROPIC_API_KEY` (Claude) to "
-               "`.streamlit/secrets.toml` or the environment to get a preview of the game.")
-else:
-    # The default provider (SUMMARY_PROVIDER, else Kimi, else the one with a key).
-    _pv_prov = next(iter(_providers))
-    st.button("Writing the preview…" if _pv_job is not None and _pv_job["key"] == _pv_key
-                   else ("Update preview" if _pv_key in st.session_state.get("_pv_previews", {})
-                         else "Preview this game"),
-                   disabled=_pv_job is not None,
-                   on_click=lambda k=_pv_key: st.session_state.update(_pv_requested=k),
-                   help="Uses only the games played before this one (the season numbers, "
-                        "injury reports and betting line), never this game or any after it.")
-    if st.session_state.get("_pv_requested") == _pv_key:
-        with st.spinner("Reading the season so far…"):
-            _pg = leagues.pregame(league, season, stamp, game_row)
-        if _pg.context is None:
-            st.session_state["_pv_error"] = {"key": _pv_key, "text": _pg.reason}
-        else:
-            _future, _progress = game_summary.submit_preview(_pg.context, _providers[_pv_prov])
-            st.session_state["_pv_job"] = {"future": _future, "progress": _progress, "key": _pv_key,
-                                           "started": time.time(), "matchups": _pg.matchups,
-                                           "selection": _pg.context.selection}
-            st.session_state.pop("_pv_error", None)
-        del st.session_state["_pv_requested"]
-        st.rerun()  # redraw the button as busy, and start the fragment polling
-
-
-@st.fragment(run_every=_PREGAME_POLL_SECS if "_pv_job" in st.session_state else None)
-def _pregame_result() -> None:
-    """The preview, or that it's being written, or why it can't be."""
-    job = st.session_state.get("_pv_job")
-    if job and job["future"].done():
-        try:
-            res = job["future"].result()
-        except Exception as e:  # SummaryError, or anything the worker didn't expect
-            st.session_state["_pv_error"] = {
-                "key": job["key"],
-                "text": str(e) if isinstance(e, game_summary.SummaryError) else f"The preview failed: {e}"}
-        else:
-            st.session_state["_pv_previews"] = {
-                **st.session_state.get("_pv_previews", {}),
-                job["key"]: {"text": res.text, "model": res.model, "selection": job["selection"],
-                             "matchups": job["matchups"]}}
-        del st.session_state["_pv_job"]
-        st.rerun()  # a full run: the button frees up, and polling stops
-    if job and job["key"] == _pv_key:
-        with st.status(f"🔮 {job['progress'].status}… ({time.time() - job['started']:.0f}s)",
-                       state="running"):
-            st.caption("The preview shows up here when it's ready; you can keep watching meanwhile.")
-    err = st.session_state.get("_pv_error")
-    if err and err["key"] == _pv_key:
-        st.info(err["text"])
-    preview = st.session_state.get("_pv_previews", {}).get(_pv_key)
-    if preview:
-        # Open when written; the viewer can fold it away, and it stays folded
-        # (keyed) through reruns and later previews.
-        with st.expander("🔮 Preview", expanded=True, key="_exp_ai_preview"):
-            st.markdown(preview["text"])
-            st.caption(f"{preview['model']} · {preview['selection']}")
-        with st.expander("The numbers behind it"):
-            _tints = dict(zip((away, home), MATCHUP_TINTS))
-            for off, def_ in ((away, home), (home, away)):
-                st.markdown(f"**When {off} has the ball** · {off} offense vs {def_} defense")
-                stat_table(style_matchup_table(preview["matchups"][off], off, def_, _tints))
-            st.caption("Season numbers before this game, as on the Matchup page: each value with its "
-                       "place among the teams, **Edge** the percentile points by which the better "
-                       "unit leads, **Proj.** a guess for the game.")
-
-
-_pregame_result()
-
-# ---------- AI game summary ----------
-# An agent reads the same stats as the sections below, built from `revealed`
-# only, and explains the score so far. It runs only when asked, and the result
-# is kept until the next request.
-#
-# A full rerun stops the running script and starts a new one at once
-# (Streamlit's runner.fastReruns), and a live game reruns every 10-30 s while
-# a summary takes a minute or more. So nothing here waits on one run:
-# - the click is recorded by the button's on_click callback, which runs at the
-#   start of the click's run, in `_summary_requested` (game id). The first run
-#   to get this far with it set starts the job, so a click whose run is cut
-#   short still counts;
-# - the summary is written on a worker thread (game_summary.submit), kept in
-#   `_summary_job` with where the viewer was;
-# - the result is shown by a fragment that, while a job is out, reruns on its
-#   own every few seconds to collect it. Fragment reruns never cancel a full
-#   run (they queue behind it), so they can't starve the page the way polling
-#   with full reruns can when runs are slow, and they work on replays, where
-#   nothing else reruns the page.
-# The button stays outside the fragment: a fragment click queued behind a slow
-# full run is dropped when the next full rerun replaces it.
-# State is written before what it replaces is cleared, so a run cut off in
-# between leaves work to redo, never a lost click or result.
-_SUMMARY_POLL_SECS = 3
-
-
-def _game_context() -> game_summary.GameContext:
-    """What the AI summary and the booth may look at: the sections' stats,
-    built from `revealed` only."""
-    _season_baselines = leagues.stat_baselines(league, season)
-    _stats = team_stats(revealed, home, away)
-    _sit, _sit_n = situational_success_rate(revealed, home, away)
-    _line = line_play_stats(revealed, home, away, drop=_line_drop)
-    return game_summary.GameContext(
-        home=home, away=away, revealed=revealed,
-        league=league.key,
-        line_play=_line,
-        line_pct=stat_percentiles(_line, leagues.line_baselines(league, season),
-                                  LINE_LOWER_IS_BETTER),
-        run_gaps=league.run_gaps,
-        tendency_baselines=leagues.tendency_baselines(league, season),
-        records=records.summary_records(_records), records_note=_record_tip,
-        boxscore=boxscore(revealed, home, away),
-        scoring=scoring_timeline(revealed, home, away),
-        team_stats=_stats, team_pct=stat_percentiles(_stats, _season_baselines,
-                                                        final=game_over(revealed)),
-        situational=_sit, situational_counts=_sit_n,
-        drives=drive_chart(revealed),
-        top_wpa=top_plays_wpa(revealed, home, away),
-        explosive=explosive_plays(revealed),
-        leaders={
-            **{(t, k): with_draft(with_class_year(top_players(revealed, t, k, n, drop=missing_stats),
-                                                  class_years, t), draft_board, t)
-               for t in (away, home)
-               for k, n in (("passing", 3), ("rushing", 4), ("receiving", 8))},
-            **{(t, "defense"): with_draft(with_class_year(top_defenders(revealed, t, 10,
-                                                                        drop=missing_stats),
-                                                          class_years, t), draft_board, t)
-               for t in (away, home)},
-        },
-    )
-
-
-
-st.subheader("🧠 Why the score is what it is")
-_providers = game_summary.configured_providers(_setting)
-_job = st.session_state.get("_summary_job")
-# A request made on another game (the viewer switched since) or while a job
-# is already out is dropped.
-if st.session_state.get("_summary_requested") not in (None, game_id) or (
-        _job is not None and "_summary_requested" in st.session_state):
-    del st.session_state["_summary_requested"]
-if not _providers:
-    st.caption("Add `MOONSHOT_API_KEY` (Kimi) or `ANTHROPIC_API_KEY` (Claude) to "
-               "`.streamlit/secrets.toml` or the environment to get an AI summary of "
-               "what you've watched.")
-elif revealed.empty:
-    st.caption("No plays revealed yet.")
-else:
-    _prov = next(iter(_providers))  # the default provider, as for the preview
-    _has_summary = (st.session_state.get("_summary") or {}).get("game_id") == game_id
-    st.button("Writing the summary…" if _job is not None and _job["game_id"] == game_id
-                    else ("Update summary" if _has_summary else "Explain the score so far"),
-                    disabled=_job is not None,
-                    on_click=lambda gid=game_id: st.session_state.update(_summary_requested=gid),
-                    help="Only the plays you've unlocked are sent to the model.")
-    if st.session_state.get("_summary_requested") == game_id:
-        _ctx = _game_context()
-        _future, _progress = game_summary.submit(_ctx, _providers[_prov])
-        st.session_state["_summary_job"] = {
-            "future": _future, "progress": _progress,
-            "game_id": game_id, "started": time.time(),
-            "anchor": cursor_anchor(timeline, cursor_idx),
-            "as_of": f"{game_summary.game_status(revealed)[0]}, play {cursor_idx + 1}",
-        }
-        st.session_state.pop("_summary_error", None)
-        del st.session_state["_summary_requested"]
-        st.rerun()  # redraw the button as busy, and start the fragment polling
-
-
-@st.fragment(run_every=_SUMMARY_POLL_SECS if "_summary_job" in st.session_state else None)
-def _summary_result() -> None:
-    """The summary, or that it's being written, or why it failed."""
-    job = st.session_state.get("_summary_job")
-    if job and job["future"].done():
-        try:
-            res = job["future"].result()
-        except Exception as e:  # SummaryError, or anything the worker didn't expect
-            st.session_state["_summary_error"] = {
-                "game_id": job["game_id"],
-                "text": str(e) if isinstance(e, game_summary.SummaryError) else f"The summary failed: {e}"}
-        else:
-            st.session_state["_summary"] = {
-                "game_id": job["game_id"], "text": res.text, "model": res.model,
-                "anchor": job["anchor"], "as_of": job["as_of"]}
-        del st.session_state["_summary_job"]
-        st.rerun()  # a full run: the button frees up, and polling stops
-    if job and job["game_id"] == game_id:
-        # What the agent is doing right now, and the lookups it has done.
-        p = job["progress"]
-        with st.status(f"🧠 {p.status}… ({time.time() - job['started']:.0f}s)",
-                       state="running", expanded=True):
-            for step in p.steps:
-                st.markdown(f"✓ {step}")
-            st.caption("The summary shows up here when it's ready; you can keep watching meanwhile.")
-    err = st.session_state.get("_summary_error")
-    if err and err["game_id"] == game_id:
-        st.error(err["text"])
-    summary = st.session_state.get("_summary")
-    # Show a summary only for this game and only up to the unlocked edge. Moving the
-    # clock inputs back lowers that edge and hides it until you get there again.
-    if summary and summary["game_id"] == game_id and summary["anchor"] <= cursor_anchor(timeline, cursor_max):
-        with st.expander("🧠 Summary", expanded=True, key="_exp_ai_summary"):
-            st.markdown(summary["text"])
-            note = f"As of {summary['as_of']} · {summary['model']}"
-            if summary["anchor"] != cursor_anchor(timeline, cursor_idx):
-                note += " · you've moved since, press Update summary to catch it up"
-            st.caption(note)
-
-
-_summary_result()
-
-# ---------- Scoring timeline ----------
-st.markdown('<div id="plays"></div>', unsafe_allow_html=True)  # the nav's Plays link
-# Collapsed like Recent plays; the label counts the revealed scores.
-_stl_df = scoring_timeline(revealed, home, away) if not revealed.empty else pd.DataFrame()
-with st.expander(f"Scoring timeline ({len(_stl_df)})", expanded=False, key="_exp_scoring"):
-    if not _stl_df.empty:
-        _stl_cols = ["Q", "Clock", "Team", "Type", "Score"]
-        if not hide_descriptions:
-            _stl_cols = ["Q", "Clock", "Team", "Type", "Score", "Description"]
-        stat_table(style_scoring_timeline(_stl_df[_stl_cols]), hide_index=True)
-    elif revealed.empty:
-        st.caption("No plays revealed yet.")
-    else:
-        st.caption("No scores yet.")
-
-# ---------- Recent plays (with pagination) ----------
-def _reset_recent_page():
-    st.session_state.recent_plays_page = 1
-
-
-_DOWN_NAMES = {1: "1st", 2: "2nd", 3: "3rd", 4: "4th"}
-# Filters sit inside the expander, so its label counts what is revealed.
-# The count-labelled expanders are keyed: an unkeyed expander is identified by
-# its label, so each new play would redraw it collapsed.
-with st.expander(f"Recent plays ({len(revealed)})", expanded=False, key="_exp_recent"):
-    st.markdown(
-        '<span style="background:#ffeeba;padding:2px 8px;border-radius:3px;margin-right:6px">3rd down</span>'
-        '<span style="background:#ffd0a6;padding:2px 8px;border-radius:3px;margin-right:6px">4th-down attempt</span>'
-        '<span style="background:#be2337;color:#fff;padding:2px 8px;border-radius:3px;margin-right:6px">Red zone</span>'
-        '<span style="margin-right:6px">🏈 Pass &nbsp; 🏃 Run</span>'
-        '<span style="margin-right:6px">✅ Positive EPA</span>',
-        unsafe_allow_html=True,
-    )
-    _f_down, _f_kind, _f_team = st.columns([4, 6, 3])
-    with _f_down:
-        _sel_downs = st.pills("Down", list(_DOWN_NAMES), selection_mode="multi",
-                              format_func=_DOWN_NAMES.get, key="plays_downs",
-                              on_change=_reset_recent_page)
-    with _f_kind:
-        _sel_kinds = st.pills("Play type", PLAY_KINDS, selection_mode="multi",
-                              key="plays_kinds", on_change=_reset_recent_page)
-    with _f_team:
-        # Keyed by game: the options are this game's teams.
-        _sel_teams = st.pills("Offense", [away, home], selection_mode="multi",
-                              key=f"plays_teams_{game_id}", on_change=_reset_recent_page)
-    _filtered = bool(_sel_downs or _sel_kinds or _sel_teams)
-    _matching = filter_plays(revealed, _sel_downs, _sel_kinds, _sel_teams)
-
-    if _matching.empty:
-        st.caption("No plays match these filters yet." if _filtered and not revealed.empty
-                   else "No plays revealed yet.")
-    else:
-        _PAGE_SIZE = 15
-        _all_rev = _matching.iloc[::-1].copy()
-        _total_plays = len(_all_rev)
-        _total_pages = max(1, (_total_plays + _PAGE_SIZE - 1) // _PAGE_SIZE)
-        if "recent_plays_page" not in st.session_state:
-            st.session_state.recent_plays_page = 1
-        _page = min(int(st.session_state.recent_plays_page), _total_pages)
-
-        _slice = _all_rev.iloc[(_page - 1) * _PAGE_SIZE : _page * _PAGE_SIZE]
-        recent_df = build_plays_df(_slice, hide_descriptions, reverse=False)
-        plays_table(recent_df)
-        with st.container(key="row_pager"):
-            col_prev, col_info, col_next = st.columns([1, 4, 1], wrap=False,
-                                                      vertical_alignment="center")
-        with col_prev:
-            if st.button("◀ Prev", disabled=(_page <= 1), key="prev_plays"):
-                st.session_state.recent_plays_page = _page - 1
-                st.rerun()
-        with col_info:
-            _count = (f"{_total_plays} of {len(revealed)} plays" if _filtered
-                      else f"{_total_plays} plays total")
-            st.caption(f"Page {_page} of {_total_pages}  ({_count})")
-        with col_next:
-            if st.button("Next ▶", disabled=(_page >= _total_pages), key="next_plays"):
-                st.session_state.recent_plays_page = _page + 1
-                st.rerun()
-
-# ---------- Current drive ----------
-if not revealed.empty:
-    # Anchor the current drive on the most recent scrimmage play so that after a
-    # score → PAT → kickoff sequence the section still shows the offensive drive,
-    # not a one-play kickoff "drive".
-    _scrimmage_all = revealed[
-        (revealed["pass_attempt"].fillna(0) == 1) |
-        (revealed["rush_attempt"].fillna(0) == 1)
-    ]
-    _drive_src = _scrimmage_all if not _scrimmage_all.empty else revealed
-    # "drive" can be missing or all-NaN (e.g. early in a game), so dropna() may be empty.
-    _drive_vals = _drive_src["drive"].dropna() if "drive" in revealed.columns else None
-    _cur_drive = _drive_vals.iloc[-1] if _drive_vals is not None and not _drive_vals.empty else None
-
-    if _cur_drive is not None:
-        _drive_raw = revealed[
-            (revealed["drive"] == _cur_drive) & (revealed["play_type"] != "kickoff")
-        ].copy()
-
-        # Drive summary stats (scrimmage plays only)
-        _scrimmage = _drive_raw[
-            (_drive_raw["pass_attempt"].fillna(0) == 1) |
-            (_drive_raw["rush_attempt"].fillna(0) == 1)
+    # ---------- Current drive ----------
+    if not revealed.empty:
+        # Anchor the current drive on the most recent scrimmage play so that after a
+        # score → PAT → kickoff sequence the section still shows the offensive drive,
+        # not a one-play kickoff "drive".
+        _scrimmage_all = revealed[
+            (revealed["pass_attempt"].fillna(0) == 1) |
+            (revealed["rush_attempt"].fillna(0) == 1)
         ]
-        _drive_plays = len(_scrimmage)
-        _drive_sr = (_scrimmage["epa"].fillna(0) > 0).mean() * 100 if _drive_plays > 0 else float("nan")
+        _drive_src = _scrimmage_all if not _scrimmage_all.empty else revealed
+        # "drive" can be missing or all-NaN (e.g. early in a game), so dropna() may be empty.
+        _drive_vals = _drive_src["drive"].dropna() if "drive" in revealed.columns else None
+        _cur_drive = _drive_vals.iloc[-1] if _drive_vals is not None and not _drive_vals.empty else None
 
-        _clocks = _scrimmage["game_seconds_remaining"].dropna()
-        if len(_clocks) >= 2:
-            _drive_top_s = int(_clocks.iloc[0] - _clocks.iloc[-1])
-            _top_str = f"{_drive_top_s // 60}:{_drive_top_s % 60:02d}"
-        else:
-            _top_str = "—"
+        if _cur_drive is not None:
+            _drive_raw = revealed[
+                (revealed["drive"] == _cur_drive) & (revealed["play_type"] != "kickoff")
+            ].copy()
 
-        _poss = _scrimmage["posteam"].dropna()
-        if _poss.empty:
-            _poss = _drive_raw["posteam"].dropna()
-        _possession_team = _poss.iloc[-1] if not _poss.empty else "—"
-        _sr_str = f"{_drive_sr:.0f}%" if not pd.isna(_drive_sr) else "—"
-        drive_df = build_plays_df(_drive_raw, hide_descriptions)
-        with st.expander(f"Current drive ({_possession_team} · {_drive_plays} plays)",
-                         expanded=True, key="_exp_drive"):
-            st.caption(
-                f"**{_possession_team}** · {_drive_plays} plays · "
-                f"Success rate: {_sr_str} · Time of possession: {_top_str}"
-            )
-            plays_table(drive_df)
-    else:
-        st.caption("No drive data available.")
-else:
-    st.caption("No plays revealed yet.")
+            # Drive summary stats (scrimmage plays only)
+            _scrimmage = _drive_raw[
+                (_drive_raw["pass_attempt"].fillna(0) == 1) |
+                (_drive_raw["rush_attempt"].fillna(0) == 1)
+            ]
+            _drive_plays = len(_scrimmage)
+            _drive_sr = (_scrimmage["epa"].fillna(0) > 0).mean() * 100 if _drive_plays > 0 else float("nan")
 
-# ---------- Game management ----------
-# Timeouts, win probability and the end-of-half clock. The next snap is
-# estimated from the last revealed play (next_snap), never read from the play
-# after it, which isn't revealed.
-st.subheader("Game management", anchor="game-management")
-
-
-def _scenario_wp(states: list[dict]) -> list[float] | None:
-    """The offense's win probability in each wp_state(), from the league's
-    model; None where it has none (college) or a state is in overtime."""
-    if not states or any(s["_qtr"] > 4 for s in states):
-        return None
-    wp = league.scenario_wp(pd.DataFrame(states).rename(columns=lambda c: c[1:]))
-    return None if wp is None else [float(w) for w in wp]
-
-
-_snap = next_snap(revealed, league.clock)
-_tos = timeouts_left(revealed, home, away)
-_wp_team = {}
-if not hide_wp and not revealed.empty:
-    _now = _scenario_wp([snap_wp_state(_snap)]) if _snap is not None and _snap.half_secs is not None else None
-    if _now is not None:
-        _wp_team = {_snap.posteam: _now[0], _snap.defteam: 1 - _now[0]}
-    elif revealed["home_wp"].notna().any():
-        _hwp = float(revealed["home_wp"].dropna().iloc[-1])
-        _wp_team = {home: _hwp, away: 1 - _hwp}
-with st.container(key="row_wp"):
-    _wp_cols = st.columns(2, wrap=False)
-for col, team in zip(_wp_cols, (away, home)):
-    with col:
-        _ball = " 🏈" if _snap is not None and _snap.posteam == team else ""
-        if team in _wp_team:
-            st.metric(f"{team}{_ball} win probability", f"{_wp_team[team]:.0%}")
-        else:
-            st.markdown(f"**{team}**{_ball}")
-        _t = _tos.get(team)
-        st.caption(f"Timeouts {timeout_pips(_t, max(3, _t or 0))}"
-                   + (f" · {_t} left" if _t is not None else ""))
-
-def _margin_label(m: int) -> str:
-    """The `PASS_MARGIN_BINS` bin a margin falls in, in words."""
-    if m == 0:
-        return "tied"
-    edges = PASS_MARGIN_BINS
-    for lo, hi in zip(edges, edges[1:]):
-        if lo < m <= hi:
-            a, b = (abs(hi), abs(lo) - 1) if m < 0 else (lo + 1, hi)
-            a, b = min(a, b), max(a, b)
-            span = f"{a}+" if b >= 98 else (f"{a}" if a == b else f"{a}–{b}")
-            return f"{'down' if m < 0 else 'up'} {span}"
-    return ""
-
-
-def _fmt_timeouts(v: float) -> str:
-    return f"{v:.0f}" if abs(v - round(v)) < 0.05 else f"≈ {v:.1f}"
-
-
-def _clock_range(r) -> str:
-    if r["Ball back with"] <= 0:
-        return "0:00, time runs out"
-    out = fmt_clock(r["Ball back with"])
-    if r["High"] - r["Low"] >= 5:
-        out += f" ({fmt_clock(r['Low'])}–{fmt_clock(r['High'])})"
-    return out
-
-
-_pass_rates = leagues.pass_rate_table(league.key)
-if _snap is not None:
-    _P, _D, _h = _snap.posteam, _snap.defteam, _snap.half_secs
-    _lead = _snap.score[_P] - _snap.score[_D]
-    if _snap.kickoff:
-        _where = "receives the kickoff"
-    else:
-        _togo = "Goal" if _snap.ydstogo >= _snap.yardline_100 else int(_snap.ydstogo)
-        _where = f"{_snap.down} & {_togo} at {field_pos_label({'yardline_100': _snap.yardline_100})}"
-    _bits = [f"Next snap: **{_P}** {_where}"]
-    if _h is not None:
-        _qclock = _h - 900 if _snap.qtr in (1, 3) else _h
-        _bits.append(f"{fmt_clock(_qclock)} left in {period_label(_snap.qtr)}")
-        _bits.append("clock running" if _snap.running else "clock stopped")
-    st.caption(" · ".join(_bits) + " (estimated from the last play)")
-
-    # The call teams make here: a trailing offense throws more, the later it gets.
-    _down, _dist = (1, 10.0) if _snap.kickoff else (_snap.down, _snap.ydstogo)
-    _p = pass_rate(_pass_rates, _down, _dist, _lead, _snap.qtr, _h)
-    # On 4th down (and the half's last play, any down) the call is go, kick or
-    # punt first: the coach model's chances, the team's coach where it has
-    # him, with going split into pass and run at the table's rate.
-    _kick_call = None
-    if _p is not None and not _snap.kickoff and (_snap.down == 4 or last_play(_snap)):
-        _roof_c = revealed["roof"].dropna().iloc[-1] if revealed["roof"].notna().any() else None
-        _sit_c = snap_fourth_situation(_snap, _roof_c)
-        _wp_c = league.fourth_down_wp(_sit_c) if not _sit_c.empty else None
-        _cm_c = leagues.coach_model()
-        if _wp_c is not None and _cm_c is not None and not (last_play(_snap) and _snap.qtr == 4 and _lead > 0):
-            _side_c = "home_coach" if _P == home else "away_coach"
-            _coach_c = (revealed[_side_c].dropna().iloc[0]
-                        if _side_c in revealed.columns and revealed[_side_c].notna().any() else None)
-            _coach_c = _coach_c if _coach_c in _cm_c["coaches"] else None
-            _pc = coach_probs(pd.concat([_sit_c, _wp_c], axis=1), _cm_c, _coach_c).iloc[0]
-            _kick_call = ({"Pass": _pc["Go"] * _p, "Run": _pc["Go"] * (1 - _p), "FG": _pc["FG"], "Punt": _pc["Punt"]},
-                          _coach_c)
-    if _kick_call is not None:
-        _shares, _coach_c = _kick_call
-        _top = sorted(((k, v) for k, v in _shares.items() if v >= 0.005), key=lambda t: -t[1])
-        st.markdown("Play call: " + " · ".join((f"**{k} {v:.0%}**" if i == 0 else f"{k} {v:.0%}")
-                                                for i, (k, v) in enumerate(_top)))
-        st.markdown(call_bar_html(_shares), unsafe_allow_html=True)
-        st.caption(f"What {_coach_c or 'the average coach'} does in spots like this (go, kick or punt: "
-                   "distance, field position, score, clock and what going would gain, NFL 2019–2025"
-                   + (", his own lean on the average coach's" if _coach_c else "")
-                   + f"); going for it split by how often offenses pass on "
-                   + f"{_down}{'st' if _down == 1 else 'nd' if _down == 2 else 'rd' if _down == 3 else 'th'} & "
-                   + ("1–2" if _dist <= 2 else "3–6" if _dist <= 6 else "7–10" if _dist <= 10 else "11+")
-                   + f" ({_p:.0%}).")
-    elif _p is not None:
-        _phase = PASS_PHASES[pass_phase(_snap.qtr, _h)]
-        _dist_label = "1–2" if _dist <= 2 else "3–6" if _dist <= 6 else "7–10" if _dist <= 10 else "11+"
-        st.markdown(f"Play call: **{_p:.0%} pass** · {1 - _p:.0%} run")
-        st.markdown(call_bar_html({"Pass": _p, "Run": 1 - _p}), unsafe_allow_html=True)
-        st.caption(f"How often {league.name if league.key == 'NFL' else 'FBS'} offenses pass on "
-                   f"{_down}{'st' if _down == 1 else 'nd' if _down == 2 else 'rd' if _down == 3 else 'th'} "
-                   f"& {_dist_label}, {_margin_label(_lead)}, {_phase}"
-                   + (" (after the kickoff)" if _snap.kickoff else "")
-                   + (" when they go for it" if _down == 4 else "")
-                   + ": teams that trail throw more, the later it gets.")
-
-    # 4th down coming up: what the win probability model says to do.
-    if not hide_wp:
-        _roof = revealed["roof"].dropna().iloc[-1] if revealed["roof"].notna().any() else None
-        _sit4 = snap_fourth_situation(_snap, _roof)
-        _wp4 = league.fourth_down_wp(_sit4) if not _sit4.empty else None
-        if _wp4 is not None and not _wp4.empty:
-            _r4 = _wp4.iloc[0]
-            if bool(_r4["Last"]):
-                # The half's last play, whatever the down: kick it or take one shot at the end zone.
-                if not (_snap.qtr == 4 and _lead > 0):  # a leader just kneels
-                    def _result(pts: int) -> str:
-                        m = _lead + pts
-                        if _snap.qtr == 2:
-                            return f"{'up' if m > 0 else 'down' if m < 0 else 'tied'}{f' {abs(m)}' if m else ''} at the half"
-                        return "win" if m > 0 else "overtime" if m == 0 else "still a loss"
-                    _parts = []
-                    if pd.notna(_r4["FG"]):
-                        _parts.append((_r4["FG"], f"Field goal: good {_r4['FG %']:.0%} of the time → {_result(3)}"))
-                    _parts.append((_r4["Go"], f"Try for a touchdown: {_r4['TD %']:.0%} → {_result(6)}"))
-                    _parts.sort(key=lambda t: -t[0])
-                    _end_of = "the game" if _snap.qtr == 4 else "the half"
-                    st.markdown(f"Last play of {_end_of}: " + "  \n".join(
-                        ("**" + t + "**" if i == 0 else t) for i, (_, t) in enumerate(_parts)))
-                    st.caption(f"The clock runs out on this snap, whatever the down. The field goal's chance is "
-                               "nflfastR's make rate from this spot; the touchdown's, how often a pass or run "
-                               "from here scored on the snap (3rd and 4th downs, NFL 2019–2025)."
-                               + (f" {_P}'s win probability after each: "
-                                  + " · ".join(f"{o} {_r4[o]:.0%}" for o in ("FG", "Go") if pd.notna(_r4[o]))
-                                  + " (the 2nd half's kickoff next)." if _snap.qtr == 2 else ""))
+            _clocks = _scrimmage["game_seconds_remaining"].dropna()
+            if len(_clocks) >= 2:
+                _drive_top_s = int(_clocks.iloc[0] - _clocks.iloc[-1])
+                _top_str = f"{_drive_top_s // 60}:{_drive_top_s % 60:02d}"
             else:
-                _opts = [(o, _r4[o]) for o in FOURTH_OPTIONS if pd.notna(_r4[o])]
-                _best = max(_opts, key=lambda t: t[1])
-                _second = max((t for t in _opts if t[0] != _best[0]), key=lambda t: t[1], default=None)
-                _edge = (_best[1] - _second[1]) if _second else 0
-                _verb = {"Go": "go for it", "FG": "kick the field goal", "Punt": "punt"}[_best[0]]
-                st.markdown(f"4th-down call: **{_verb}**"
-                            + (" (close)" if _edge < FOURTH_TOSS_UP else f" by {_edge * 100:.1f} WP points")
-                            + " · " + " · ".join(f"{o} {w:.0%}" for o, w in _opts))
-                st.caption(f"{_P}'s win probability after each choice (nflfastR's WP model): going converts "
-                           f"{_r4['Conv %']:.0%} of the time at this distance (3rd and 4th downs, NFL 2019–2025)"
-                           + (f", the field goal is good {_r4['FG %']:.0%}" if pd.notna(_r4["FG %"]) else "")
-                           + ".")
-                # What coaches do here: this team's coach, the average coach and one to compare.
-                _cm = leagues.coach_model()
-                if _cm is not None:
-                    _side = "home_coach" if _P == home else "away_coach"
-                    _own = (revealed[_side].dropna().iloc[0]
-                            if _side in revealed.columns and revealed[_side].notna().any() else None)
-                    _spot = pd.concat([_sit4, _wp4], axis=1)
-                    _known = coach_picks(_cm)
-                    # Drawn on 4th downs only, so the pick is kept in a key of its own between them.
-                    if "_coach_pick" not in st.session_state and st.session_state.get("_coach_keep") in _known:
-                        st.session_state["_coach_pick"] = st.session_state["_coach_keep"]
-                    _pick = st.selectbox("Compare a coach", ["—", *_known], key="_coach_pick",
-                                         help="What another head coach (2019–2025) usually does in this spot.")
-                    st.session_state["_coach_keep"] = _pick
-                    _rows = [("Average coach", None)] + ([(_own, _own)] if _own else []) \
-                            + ([(_pick, _pick)] if _pick != "—" and _pick != _own else [])
-                    _lines = []
-                    for _label, _name in _rows:
-                        _pp = coach_probs(_spot, _cm, _name).iloc[0]
-                        _lines.append(f"**{_label}**: " + " · ".join(
-                            f"{o} {_pp[o]:.0%}" for o in FOURTH_OPTIONS if _pp[o] >= 0.005))
-                    st.markdown("What coaches do here: " + "  \n".join(_lines))
-                    _z = _zone(_spot["yardline_100"]).iloc[0]
-                    _notes = [f"{n} goes for it {coach_lean_label(_cm['coaches'].get(n), _z)} in this part "
-                              "of the field" for _, n in _rows[1:] if n]
-                    st.caption("How often head coaches choose each option in spots like this one (NFL 2019–2025: "
-                               "distance, field position, score, clock and what going would gain), each coach's "
-                               "own lean on top, shrunk toward the average by his number of 4th downs."
-                               + (" " + "; ".join(_notes) + "." if _notes else "")
-                               + (f" No profile for {_own}." if _own and _own not in _cm["coaches"] else ""))
+                _top_str = "—"
 
-    _late = _h is not None and _h <= SCENARIO_SECS and _snap.qtr in (2, 4, 5, 6, 7, 8)
-    if _late:
-        _end = "the half" if _snap.qtr == 2 else "the game"
-        _notes = []
-        if _lead > 0:
-            _n = first_downs_to_kneel(_snap, league.clock)
-            if _n == 0:
-                _notes.append(f"**{_P}** can kneel out {_end}, even with {_D} using every timeout.")
-            elif _n == 1:
-                _notes.append(f"One more first down lets **{_P}** kneel out {_end}.")
-            elif _n is not None:
-                _notes.append(f"**{_P}** needs {_n} more first downs to kneel out {_end}.")
-        if _snap.qtr >= 4 and _lead != 0:
-            _trail = _D if _lead > 0 else _P
-            _notes.append(f"**{_trail}** trails by {abs(_lead)}: {scores_needed(abs(_lead))}.")
-        if _lead < 0:
-            _tos_p = _snap.timeouts.get(_P) or 0
-            _stops = clock_stops(_snap, _P, _h, _tos_p, league.clock)
-            _notes.append(f"**{_P}** has {fmt_clock(_h)} and {_tos_p} timeout{'s' if _tos_p != 1 else ''}"
-                          + (" plus the two-minute warning" if _stops > _tos_p else "")
-                          + f" to stop the clock: about **{plays_left(_h, _stops)} plays** at a "
-                            "hurry-up pace.")
-            if _snap.qtr >= 4 and not _snap.kickoff:
-                # Late and behind, it goes for it on 4th: a stop hands the leader the ball at the spot.
-                _tod = three_and_out(_snap, league.clock, _pass_rates, go_for_it=True)
-                if not _tod.empty and _tod["Ball back with"].iloc[0] > 0:
-                    _r = _tod.iloc[0]
-                    _k = first_downs_to_kneel(after_three_and_out(_snap, _r.to_dict()), league.clock)
-                    _then = ("can kneel it out" if _k == 0 else
-                             "needs one first down to kneel it out" if _k == 1 else
-                             f"needs {_k} first downs to kneel it out" if _k is not None else
-                             f"still has to hold {_P} off")
-                    _notes.append(f"If **{_P}** turns it over on downs, **{_D}** gets the ball with "
-                                  f"≈ {fmt_clock(_r['Ball back with'])} and {_then}.")
-        for _note in _notes:
-            st.markdown(f"- {_note}")
-
-        _tao = three_and_out(_snap, league.clock, _pass_rates) if _lead >= 0 else pd.DataFrame()
-        if not _tao.empty:
-            _fg = _snap.yardline_100 <= FG_RANGE
-            _runs = max(4 - _snap.down, 0)
-            _kick = "kicks a field goal" if _fg else "punts"
-            _pr = _tao["Pass rate"].iloc[0]
-            _known = not pd.isna(_pr) and _pass_rates is not None
-            if _runs == 1:
-                _how = (f"doesn't convert on {_snap.down}rd down"
-                        + (f" (teams pass there {_pr:.0%} of the time at this score and clock)" if _known else "")
-                        + f" and {_kick}")
-            elif _runs:
-                _how = (f"doesn't convert on its next {_runs} downs"
-                        + (f", passing on about {_pr:.0%} of them as teams do at this score and clock," if _known
-                           else "")
-                        + f" and {_kick}")
-            else:
-                _how = _kick
-            st.markdown(f"If **{_P}** {_how}, **{_D}** gets the ball back with:")
-            _tbl = pd.DataFrame({
-                f"{_D} timeouts used": _tao["Timeouts used"].map(_fmt_timeouts),
-                "Clock left": _tao.apply(_clock_range, axis=1),
-                f"{_D} timeouts left": _tao["Timeouts left"].map(_fmt_timeouts),
-                f"{_D} plays": _tao["Plays"].where(_tao["Ball back with"] > 0).map(
-                    lambda v: "—" if pd.isna(v) else f"≈ {int(v)}"),
-            })
-            _wps = None if hide_wp else _scenario_wp(_tao.filter(like="_").to_dict("records"))
-            if _wps is not None:
-                # Time runs out before the kick: the game is decided (or goes
-                # to overtime); at the half there's nothing to show.
-                _over = (_tao["Ball back with"] <= 0).to_numpy()
-                _wps = [(None if _snap.qtr == 2 else 0.0 if _tao["_score_differential"].iloc[i] < 0 else 0.5)
-                        if _over[i] else w for i, w in enumerate(_wps)]
-                _tbl[f"{_D} win probability"] = ["—" if w is None else f"{w:.0%}" for w in _wps]
-            stat_table(_tbl, hide_index=True)
-            _ro = runoff_secs(_lead)
-            st.caption(f"≈ {_ro + RUN_SECS}s a snap with the clock running "
-                       f"({'a leading' if _lead > 0 else 'a tied'} offense's pace, NFL 2019–2025); "
-                       + (f"{PASS_STOP_SHARE:.0%} of passes and few runs stop the clock in a series "
-                          "that doesn't convert (incomplete, out of bounds), so the clock is an "
-                          "average, with the middle 80% of outcomes in brackets; "
-                          if _pass_rates is not None else "every down a run; ")
-                       + f"{_D} spends a timeout only when the clock is running; "
-                       + ("the field goal good and a touchback on the kickoff"
-                          if _fg else f"a {NET_PUNT}-yard net punt")
-                       + ("; the two-minute warning stops the clock once"
-                          if league.clock.two_minute(_snap.season) and _snap.qtr in (2, 4) and _h > 120 else "")
-                       + (". Win probability: nflfastR's model, 1st & 10 after the kick." if _wps else ".")
-                       + f" Plays: a hurry-up pace, {HURRY_STOP_SHARE:.0%} of plays stopping the clock "
-                         f"(≈ {HURRY_PLAY_SECS}s each) and the rest ≈ {HURRY_PLAY_SECS + HURRY_RUNOFF_SECS}s, "
-                         "each timeout or the two-minute warning saving one runoff.")
-    elif _h is not None:
-        st.caption(f"Clock scenarios show up in the last {SCENARIO_SECS // 60} minutes of each half.")
-elif not revealed.empty:
-    st.caption("Nothing to estimate: the half is over, or the last play hasn't been scored yet.")
-
-# Every revealed 4th down, graded by the win probability after each choice
-# (the state before the snap and the choice the row itself shows: nothing
-# after the cursor). NFL regulation only.
-if not hide_wp and not revealed.empty:
-    _sits4 = fourth_situations(revealed)
-    _wps4 = league.fourth_down_wp(_sits4) if not _sits4.empty else None
-    if _wps4 is not None:
-        _calls4 = fourth_down_calls(_sits4, _wps4)
-        _n_off = int((_calls4["Verdict"].str.startswith("Should")).sum())
-        with st.expander(f"4th-down decisions ({len(_calls4)}"
-                         + (f", {_n_off} against the model" if _n_off else "") + ")",
-                         expanded=False, key="_exp_fourth"):
-            _cm4 = leagues.coach_model()
-            _cmp4 = None
-            if _cm4 is not None:
-                _known4 = coach_picks(_cm4)
-                # Starts at the next snap's pick, if one was made; its own key after that.
-                if "_coach_recap" not in st.session_state and st.session_state.get("_coach_keep") in _known4:
-                    st.session_state["_coach_recap"] = st.session_state["_coach_keep"]
-                _cmp4 = st.selectbox("Compare a coach", ["—", *_known4], key="_coach_recap",
-                                     format_func=lambda n: n if n == "—" else coach_pick_label(_cm4, n),
-                                     help="What another head coach usually does on each of these 4th downs: "
-                                          "the ones with 300+ 4th downs (2019–2025) who go for it clearly "
-                                          "more or less than the average coach, most aggressive first.")
-                _cmp4 = None if _cmp4 == "—" else _cmp4
-            stat_table(style_fourth_downs(fourth_down_table(_calls4, _cm4, _cmp4)), hide_index=True)
-            _sum4 = fourth_down_summary(_calls4)
-            st.caption(" · ".join(
-                f"**{t}**: went {r['Go %']:.0%}, model says go {r['Model go %']:.0%}, "
-                f"{r['WP lost']:.1f} WP points given up" for t, r in _sum4.iterrows()))
-            st.caption("Each option is the offense's win probability after it (nflfastR's WP model): "
-                       "going for it weighs a first down past the marker (or a touchdown) against the "
-                       "other team's ball at the spot, at the conversion rate for that distance (3rd and "
-                       "4th downs, NFL 2019–2025); the field goal nflfastR's make rate, a miss giving the "
-                       "ball at the spot of the kick; the punt the average spot the other team starts "
-                       "from after one from there. Best option underlined; a call within "
-                       f"{FOURTH_TOSS_UP * 100:.0f} WP point of it is Close. WP lost is in points. "
-                       "Coach usually: what the team's head coach most often does in spots like it "
-                       "(NFL 2019–2025, his lean shrunk toward the average coach); a coach picked above "
-                       "adds what he would usually do on each. "
-                       "Fakes count as going for it; regulation only. Checked by "
-                       "tools/validate_fourth_downs.py: in 2025 the chosen option's WP was within "
-                       "0.3 points of nflverse's after the play, on average, for every choice.")
-
-# ---------- Explosive plays ----------
-if not revealed.empty:
-    _exp_df = explosive_plays(revealed)
-    _exp_count = len(_exp_df)
-    with st.expander(f"Explosive plays ({_exp_count})", expanded=False, key="_exp_explosive"):
-        if not _exp_df.empty:
-            exp_display = build_plays_df(_exp_df, hide_descriptions, reverse=False)
-            plays_table(exp_display)
+            _poss = _scrimmage["posteam"].dropna()
+            if _poss.empty:
+                _poss = _drive_raw["posteam"].dropna()
+            _possession_team = _poss.iloc[-1] if not _poss.empty else "—"
+            _sr_str = f"{_drive_sr:.0f}%" if not pd.isna(_drive_sr) else "—"
+            drive_df = build_plays_df(_drive_raw, hide_descriptions)
+            with st.expander(f"Current drive ({_possession_team} · {_drive_plays} plays)",
+                             expanded=True, key="_exp_drive"):
+                st.caption(
+                    f"**{_possession_team}** · {_drive_plays} plays · "
+                    f"Success rate: {_sr_str} · Time of possession: {_top_str}"
+                )
+                plays_table(drive_df)
         else:
-            st.caption("No explosive plays yet.")
+            st.caption("No drive data available.")
+    else:
+        st.caption("No plays revealed yet.")
 
-# ---------- Drive chart ----------
-st.subheader("Drive chart", anchor="drive-chart")
-if not revealed.empty:
-    _dc = drive_chart(revealed)
-    _spots = drive_field_spots(revealed)
-    if not _spots.empty:
-        st.plotly_chart(
-            drive_field_figure(_spots, home, away, team_colors, team_logos, team_nicks),
-            width='stretch', config={"displayModeBar": False},
+    # ---------- Game management ----------
+    # Timeouts, win probability and the end-of-half clock. The next snap is
+    # estimated from the last revealed play (next_snap), never read from the play
+    # after it, which isn't revealed.
+    st.subheader("Game management", anchor="game-management")
+
+
+    def _scenario_wp(states: list[dict]) -> list[float] | None:
+        """The offense's win probability in each wp_state(), from the league's
+        model; None where it has none (college) or a state is in overtime."""
+        if not states or any(s["_qtr"] > 4 for s in states):
+            return None
+        wp = league.scenario_wp(pd.DataFrame(states).rename(columns=lambda c: c[1:]))
+        return None if wp is None else [float(w) for w in wp]
+
+
+    _tos = timeouts_left(revealed, home, away)
+    _wp_team = {}
+    if not hide_wp and not revealed.empty:
+        _now = _scenario_wp([snap_wp_state(_snap)]) if _snap is not None and _snap.half_secs is not None else None
+        if _now is not None:
+            _wp_team = {_snap.posteam: _now[0], _snap.defteam: 1 - _now[0]}
+        elif revealed["home_wp"].notna().any():
+            _hwp = float(revealed["home_wp"].dropna().iloc[-1])
+            _wp_team = {home: _hwp, away: 1 - _hwp}
+    with st.container(key="row_wp"):
+        _wp_cols = st.columns(2, wrap=False)
+    for col, team in zip(_wp_cols, (away, home)):
+        with col:
+            _ball = " 🏈" if _snap is not None and _snap.posteam == team else ""
+            if team in _wp_team:
+                st.metric(f"{team}{_ball} win probability", f"{_wp_team[team]:.0%}")
+            else:
+                st.markdown(f"**{team}**{_ball}")
+            _t = _tos.get(team)
+            st.caption(f"Timeouts {timeout_pips(_t, max(3, _t or 0))}"
+                       + (f" · {_t} left" if _t is not None else ""))
+
+    def _margin_label(m: int) -> str:
+        """The `PASS_MARGIN_BINS` bin a margin falls in, in words."""
+        if m == 0:
+            return "tied"
+        edges = PASS_MARGIN_BINS
+        for lo, hi in zip(edges, edges[1:]):
+            if lo < m <= hi:
+                a, b = (abs(hi), abs(lo) - 1) if m < 0 else (lo + 1, hi)
+                a, b = min(a, b), max(a, b)
+                span = f"{a}+" if b >= 98 else (f"{a}" if a == b else f"{a}–{b}")
+                return f"{'down' if m < 0 else 'up'} {span}"
+        return ""
+
+
+    def _fmt_timeouts(v: float) -> str:
+        return f"{v:.0f}" if abs(v - round(v)) < 0.05 else f"≈ {v:.1f}"
+
+
+    def _clock_range(r) -> str:
+        if r["Ball back with"] <= 0:
+            return "0:00, time runs out"
+        out = fmt_clock(r["Ball back with"])
+        if r["High"] - r["Low"] >= 5:
+            out += f" ({fmt_clock(r['Low'])}–{fmt_clock(r['High'])})"
+        return out
+
+
+    _pass_rates = leagues.pass_rate_table(league.key)
+    if _snap is not None:
+        _P, _D, _h = _snap.posteam, _snap.defteam, _snap.half_secs
+        _lead = _snap.score[_P] - _snap.score[_D]
+        if _snap.kickoff:
+            _where = "receives the kickoff"
+        else:
+            _togo = "Goal" if _snap.ydstogo >= _snap.yardline_100 else int(_snap.ydstogo)
+            _where = f"{_snap.down} & {_togo} at {field_pos_label({'yardline_100': _snap.yardline_100})}"
+        _bits = [f"Next snap: **{_P}** {_where}"]
+        if _h is not None:
+            _qclock = _h - 900 if _snap.qtr in (1, 3) else _h
+            _bits.append(f"{fmt_clock(_qclock)} left in {period_label(_snap.qtr)}")
+            _bits.append("clock running" if _snap.running else "clock stopped")
+        st.caption(" · ".join(_bits) + " (estimated from the last play)")
+
+        # The call teams make here: a trailing offense throws more, the later it gets.
+        _down, _dist = (1, 10.0) if _snap.kickoff else (_snap.down, _snap.ydstogo)
+        _p = pass_rate(_pass_rates, _down, _dist, _lead, _snap.qtr, _h)
+        # On 4th down (and the half's last play, any down) the call is go, kick or
+        # punt first: the coach model's chances, the team's coach where it has
+        # him, with going split into pass and run at the table's rate.
+        _kick_call = None
+        if _p is not None and not _snap.kickoff and (_snap.down == 4 or last_play(_snap)):
+            _roof_c = revealed["roof"].dropna().iloc[-1] if revealed["roof"].notna().any() else None
+            _sit_c = snap_fourth_situation(_snap, _roof_c)
+            _wp_c = league.fourth_down_wp(_sit_c) if not _sit_c.empty else None
+            _cm_c = leagues.coach_model()
+            if _wp_c is not None and _cm_c is not None and not (last_play(_snap) and _snap.qtr == 4 and _lead > 0):
+                _side_c = "home_coach" if _P == home else "away_coach"
+                _coach_c = (revealed[_side_c].dropna().iloc[0]
+                            if _side_c in revealed.columns and revealed[_side_c].notna().any() else None)
+                _coach_c = _coach_c if _coach_c in _cm_c["coaches"] else None
+                _pc = coach_probs(pd.concat([_sit_c, _wp_c], axis=1), _cm_c, _coach_c).iloc[0]
+                _kick_call = ({"Pass": _pc["Go"] * _p, "Run": _pc["Go"] * (1 - _p), "FG": _pc["FG"], "Punt": _pc["Punt"]},
+                              _coach_c)
+        if _kick_call is not None:
+            _shares, _coach_c = _kick_call
+            _top = sorted(((k, v) for k, v in _shares.items() if v >= 0.005), key=lambda t: -t[1])
+            st.markdown("Play call: " + " · ".join((f"**{k} {v:.0%}**" if i == 0 else f"{k} {v:.0%}")
+                                                    for i, (k, v) in enumerate(_top)))
+            st.markdown(call_bar_html(_shares), unsafe_allow_html=True)
+            st.caption(f"What {_coach_c or 'the average coach'} does in spots like this (go, kick or punt: "
+                       "distance, field position, score, clock and what going would gain, NFL 2019–2025"
+                       + (", his own lean on the average coach's" if _coach_c else "")
+                       + f"); going for it split by how often offenses pass on "
+                       + f"{_down}{'st' if _down == 1 else 'nd' if _down == 2 else 'rd' if _down == 3 else 'th'} & "
+                       + ("1–2" if _dist <= 2 else "3–6" if _dist <= 6 else "7–10" if _dist <= 10 else "11+")
+                       + f" ({_p:.0%}).")
+        elif _p is not None:
+            _phase = PASS_PHASES[pass_phase(_snap.qtr, _h)]
+            _dist_label = "1–2" if _dist <= 2 else "3–6" if _dist <= 6 else "7–10" if _dist <= 10 else "11+"
+            st.markdown(f"Play call: **{_p:.0%} pass** · {1 - _p:.0%} run")
+            st.markdown(call_bar_html({"Pass": _p, "Run": 1 - _p}), unsafe_allow_html=True)
+            st.caption(f"How often {league.name if league.key == 'NFL' else 'FBS'} offenses pass on "
+                       f"{_down}{'st' if _down == 1 else 'nd' if _down == 2 else 'rd' if _down == 3 else 'th'} "
+                       f"& {_dist_label}, {_margin_label(_lead)}, {_phase}"
+                       + (" (after the kickoff)" if _snap.kickoff else "")
+                       + (" when they go for it" if _down == 4 else "")
+                       + ": teams that trail throw more, the later it gets.")
+
+        # 4th down coming up: what the win probability model says to do.
+        if not hide_wp:
+            _roof = revealed["roof"].dropna().iloc[-1] if revealed["roof"].notna().any() else None
+            _sit4 = snap_fourth_situation(_snap, _roof)
+            _wp4 = league.fourth_down_wp(_sit4) if not _sit4.empty else None
+            if _wp4 is not None and not _wp4.empty:
+                _r4 = _wp4.iloc[0]
+                if bool(_r4["Last"]):
+                    # The half's last play, whatever the down: kick it or take one shot at the end zone.
+                    if not (_snap.qtr == 4 and _lead > 0):  # a leader just kneels
+                        def _result(pts: int) -> str:
+                            m = _lead + pts
+                            if _snap.qtr == 2:
+                                return f"{'up' if m > 0 else 'down' if m < 0 else 'tied'}{f' {abs(m)}' if m else ''} at the half"
+                            return "win" if m > 0 else "overtime" if m == 0 else "still a loss"
+                        _parts = []
+                        if pd.notna(_r4["FG"]):
+                            _parts.append((_r4["FG"], f"Field goal: good {_r4['FG %']:.0%} of the time → {_result(3)}"))
+                        _parts.append((_r4["Go"], f"Try for a touchdown: {_r4['TD %']:.0%} → {_result(6)}"))
+                        _parts.sort(key=lambda t: -t[0])
+                        _end_of = "the game" if _snap.qtr == 4 else "the half"
+                        st.markdown(f"Last play of {_end_of}: " + "  \n".join(
+                            ("**" + t + "**" if i == 0 else t) for i, (_, t) in enumerate(_parts)))
+                        st.caption(f"The clock runs out on this snap, whatever the down. The field goal's chance is "
+                                   "nflfastR's make rate from this spot; the touchdown's, how often a pass or run "
+                                   "from here scored on the snap (3rd and 4th downs, NFL 2019–2025)."
+                                   + (f" {_P}'s win probability after each: "
+                                      + " · ".join(f"{o} {_r4[o]:.0%}" for o in ("FG", "Go") if pd.notna(_r4[o]))
+                                      + " (the 2nd half's kickoff next)." if _snap.qtr == 2 else ""))
+                else:
+                    _opts = [(o, _r4[o]) for o in FOURTH_OPTIONS if pd.notna(_r4[o])]
+                    _best = max(_opts, key=lambda t: t[1])
+                    _second = max((t for t in _opts if t[0] != _best[0]), key=lambda t: t[1], default=None)
+                    _edge = (_best[1] - _second[1]) if _second else 0
+                    _verb = {"Go": "go for it", "FG": "kick the field goal", "Punt": "punt"}[_best[0]]
+                    st.markdown(f"4th-down call: **{_verb}**"
+                                + (" (close)" if _edge < FOURTH_TOSS_UP else f" by {_edge * 100:.1f} WP points")
+                                + " · " + " · ".join(f"{o} {w:.0%}" for o, w in _opts))
+                    st.caption(f"{_P}'s win probability after each choice (nflfastR's WP model): going converts "
+                               f"{_r4['Conv %']:.0%} of the time at this distance (3rd and 4th downs, NFL 2019–2025)"
+                               + (f", the field goal is good {_r4['FG %']:.0%}" if pd.notna(_r4["FG %"]) else "")
+                               + ".")
+                    # What coaches do here: this team's coach, the average coach and one to compare.
+                    _cm = leagues.coach_model()
+                    if _cm is not None:
+                        _side = "home_coach" if _P == home else "away_coach"
+                        _own = (revealed[_side].dropna().iloc[0]
+                                if _side in revealed.columns and revealed[_side].notna().any() else None)
+                        _spot = pd.concat([_sit4, _wp4], axis=1)
+                        _known = coach_picks(_cm)
+                        # Drawn on 4th downs only, so the pick is kept in a key of its own between them.
+                        if "_coach_pick" not in st.session_state and st.session_state.get("_coach_keep") in _known:
+                            st.session_state["_coach_pick"] = st.session_state["_coach_keep"]
+                        _pick = st.selectbox("Compare a coach", ["—", *_known], key="_coach_pick",
+                                             help="What another head coach (2019–2025) usually does in this spot.")
+                        st.session_state["_coach_keep"] = _pick
+                        _rows = [("Average coach", None)] + ([(_own, _own)] if _own else []) \
+                                + ([(_pick, _pick)] if _pick != "—" and _pick != _own else [])
+                        _lines = []
+                        for _label, _name in _rows:
+                            _pp = coach_probs(_spot, _cm, _name).iloc[0]
+                            _lines.append(f"**{_label}**: " + " · ".join(
+                                f"{o} {_pp[o]:.0%}" for o in FOURTH_OPTIONS if _pp[o] >= 0.005))
+                        st.markdown("What coaches do here: " + "  \n".join(_lines))
+                        _z = _zone(_spot["yardline_100"]).iloc[0]
+                        _notes = [f"{n} goes for it {coach_lean_label(_cm['coaches'].get(n), _z)} in this part "
+                                  "of the field" for _, n in _rows[1:] if n]
+                        st.caption("How often head coaches choose each option in spots like this one (NFL 2019–2025: "
+                                   "distance, field position, score, clock and what going would gain), each coach's "
+                                   "own lean on top, shrunk toward the average by his number of 4th downs."
+                                   + (" " + "; ".join(_notes) + "." if _notes else "")
+                                   + (f" No profile for {_own}." if _own and _own not in _cm["coaches"] else ""))
+
+        _late = _h is not None and _h <= SCENARIO_SECS and _snap.qtr in (2, 4, 5, 6, 7, 8)
+        if _late:
+            _end = "the half" if _snap.qtr == 2 else "the game"
+            _notes = []
+            if _lead > 0:
+                _n = first_downs_to_kneel(_snap, league.clock)
+                if _n == 0:
+                    _notes.append(f"**{_P}** can kneel out {_end}, even with {_D} using every timeout.")
+                elif _n == 1:
+                    _notes.append(f"One more first down lets **{_P}** kneel out {_end}.")
+                elif _n is not None:
+                    _notes.append(f"**{_P}** needs {_n} more first downs to kneel out {_end}.")
+            if _snap.qtr >= 4 and _lead != 0:
+                _trail = _D if _lead > 0 else _P
+                _notes.append(f"**{_trail}** trails by {abs(_lead)}: {scores_needed(abs(_lead))}.")
+            if _lead < 0:
+                _tos_p = _snap.timeouts.get(_P) or 0
+                _stops = clock_stops(_snap, _P, _h, _tos_p, league.clock)
+                _notes.append(f"**{_P}** has {fmt_clock(_h)} and {_tos_p} timeout{'s' if _tos_p != 1 else ''}"
+                              + (" plus the two-minute warning" if _stops > _tos_p else "")
+                              + f" to stop the clock: about **{plays_left(_h, _stops)} plays** at a "
+                                "hurry-up pace.")
+                if _snap.qtr >= 4 and not _snap.kickoff:
+                    # Late and behind, it goes for it on 4th: a stop hands the leader the ball at the spot.
+                    _tod = three_and_out(_snap, league.clock, _pass_rates, go_for_it=True)
+                    if not _tod.empty and _tod["Ball back with"].iloc[0] > 0:
+                        _r = _tod.iloc[0]
+                        _k = first_downs_to_kneel(after_three_and_out(_snap, _r.to_dict()), league.clock)
+                        _then = ("can kneel it out" if _k == 0 else
+                                 "needs one first down to kneel it out" if _k == 1 else
+                                 f"needs {_k} first downs to kneel it out" if _k is not None else
+                                 f"still has to hold {_P} off")
+                        _notes.append(f"If **{_P}** turns it over on downs, **{_D}** gets the ball with "
+                                      f"≈ {fmt_clock(_r['Ball back with'])} and {_then}.")
+            for _note in _notes:
+                st.markdown(f"- {_note}")
+
+            _tao = three_and_out(_snap, league.clock, _pass_rates) if _lead >= 0 else pd.DataFrame()
+            if not _tao.empty:
+                _fg = _snap.yardline_100 <= FG_RANGE
+                _runs = max(4 - _snap.down, 0)
+                _kick = "kicks a field goal" if _fg else "punts"
+                _pr = _tao["Pass rate"].iloc[0]
+                _known = not pd.isna(_pr) and _pass_rates is not None
+                if _runs == 1:
+                    _how = (f"doesn't convert on {_snap.down}rd down"
+                            + (f" (teams pass there {_pr:.0%} of the time at this score and clock)" if _known else "")
+                            + f" and {_kick}")
+                elif _runs:
+                    _how = (f"doesn't convert on its next {_runs} downs"
+                            + (f", passing on about {_pr:.0%} of them as teams do at this score and clock," if _known
+                               else "")
+                            + f" and {_kick}")
+                else:
+                    _how = _kick
+                st.markdown(f"If **{_P}** {_how}, **{_D}** gets the ball back with:")
+                _tbl = pd.DataFrame({
+                    f"{_D} timeouts used": _tao["Timeouts used"].map(_fmt_timeouts),
+                    "Clock left": _tao.apply(_clock_range, axis=1),
+                    f"{_D} timeouts left": _tao["Timeouts left"].map(_fmt_timeouts),
+                    f"{_D} plays": _tao["Plays"].where(_tao["Ball back with"] > 0).map(
+                        lambda v: "—" if pd.isna(v) else f"≈ {int(v)}"),
+                })
+                _wps = None if hide_wp else _scenario_wp(_tao.filter(like="_").to_dict("records"))
+                if _wps is not None:
+                    # Time runs out before the kick: the game is decided (or goes
+                    # to overtime); at the half there's nothing to show.
+                    _over = (_tao["Ball back with"] <= 0).to_numpy()
+                    _wps = [(None if _snap.qtr == 2 else 0.0 if _tao["_score_differential"].iloc[i] < 0 else 0.5)
+                            if _over[i] else w for i, w in enumerate(_wps)]
+                    _tbl[f"{_D} win probability"] = ["—" if w is None else f"{w:.0%}" for w in _wps]
+                stat_table(_tbl, hide_index=True)
+                _ro = runoff_secs(_lead)
+                st.caption(f"≈ {_ro + RUN_SECS}s a snap with the clock running "
+                           f"({'a leading' if _lead > 0 else 'a tied'} offense's pace, NFL 2019–2025); "
+                           + (f"{PASS_STOP_SHARE:.0%} of passes and few runs stop the clock in a series "
+                              "that doesn't convert (incomplete, out of bounds), so the clock is an "
+                              "average, with the middle 80% of outcomes in brackets; "
+                              if _pass_rates is not None else "every down a run; ")
+                           + f"{_D} spends a timeout only when the clock is running; "
+                           + ("the field goal good and a touchback on the kickoff"
+                              if _fg else f"a {NET_PUNT}-yard net punt")
+                           + ("; the two-minute warning stops the clock once"
+                              if league.clock.two_minute(_snap.season) and _snap.qtr in (2, 4) and _h > 120 else "")
+                           + (". Win probability: nflfastR's model, 1st & 10 after the kick." if _wps else ".")
+                           + f" Plays: a hurry-up pace, {HURRY_STOP_SHARE:.0%} of plays stopping the clock "
+                             f"(≈ {HURRY_PLAY_SECS}s each) and the rest ≈ {HURRY_PLAY_SECS + HURRY_RUNOFF_SECS}s, "
+                             "each timeout or the two-minute warning saving one runoff.")
+        elif _h is not None:
+            st.caption(f"Clock scenarios show up in the last {SCENARIO_SECS // 60} minutes of each half.")
+    elif not revealed.empty:
+        st.caption("Nothing to estimate: the half is over, or the last play hasn't been scored yet.")
+
+# ---------- Plays ----------
+# The game play by play, and the plays that stand out: the biggest swings, the
+# explosive ones, every 4th-down decision and every kick.
+elif _area == "Plays":
+    # Every revealed 4th down, graded by the win probability after each choice
+    # (the state before the snap and the choice the row itself shows: nothing
+    # after the cursor). NFL regulation only.
+    _wps4 = None
+    if not hide_wp and not revealed.empty:
+        _sits4 = fourth_situations(revealed)
+        # Empty (not None) before the first 4th down where the league has a
+        # model, so the tab is there from the start and the tabs don't change.
+        _wps4 = league.fourth_down_wp(_sits4)
+    # Every field goal try and punt names its kicker: hidden with the player leaders.
+    _kicks_df = None if hide_leaders else kick_log(revealed)
+    _pt_names = (["Play by play", "Top plays", "Explosive"] + (["4th downs"] if _wps4 is not None else [])
+                 + (["Kicks"] if _kicks_df is not None else []))
+    _pt = dict(zip(_pt_names, st.tabs(_pt_names)))
+    with _pt["Play by play"]:
+        def _reset_recent_page():
+            st.session_state.recent_plays_page = 1
+
+        _DOWN_NAMES = {1: "1st", 2: "2nd", 3: "3rd", 4: "4th"}
+        st.markdown(
+            '<span style="background:#ffeeba;padding:2px 8px;border-radius:3px;margin-right:6px">3rd down</span>'
+            '<span style="background:#ffd0a6;padding:2px 8px;border-radius:3px;margin-right:6px">4th-down attempt</span>'
+            '<span style="background:#be2337;color:#fff;padding:2px 8px;border-radius:3px;margin-right:6px">Red zone</span>'
+            '<span style="margin-right:6px">🏈 Pass &nbsp; 🏃 Run</span>'
+            '<span style="margin-right:6px">✅ Positive EPA</span>',
+            unsafe_allow_html=True,
         )
-        st.caption(f"{home} drives left → right · {away} drives right → left · "
-                   "● start · ▶ end · one segment per play, ticks mark each snap · "
-                   "latest drive on top")
-    if not _dc.empty:
-        with st.expander(f"Drive table ({len(_dc)})", expanded=False, key="_exp_drive_table"):
-            stat_table(style_drive_chart(_dc), hide_index=True)
+        _f_down, _f_kind, _f_team = st.columns([4, 6, 3])
+        with _f_down:
+            _sel_downs = st.pills("Down", list(_DOWN_NAMES), selection_mode="multi",
+                                  format_func=_DOWN_NAMES.get, key="plays_downs",
+                                  on_change=_reset_recent_page, persist_state="page")
+        with _f_kind:
+            _sel_kinds = st.pills("Play type", PLAY_KINDS, selection_mode="multi",
+                                  key="plays_kinds", on_change=_reset_recent_page,
+                                  persist_state="page")
+        with _f_team:
+            # Keyed by game: the options are this game's teams.
+            _sel_teams = st.pills("Offense", [away, home], selection_mode="multi",
+                                  key=f"plays_teams_{game_id}", on_change=_reset_recent_page,
+                                  persist_state="page")
+        _filtered = bool(_sel_downs or _sel_kinds or _sel_teams)
+        _matching = filter_plays(revealed, _sel_downs, _sel_kinds, _sel_teams)
+
+        if _matching.empty:
+            st.caption("No plays match these filters yet." if _filtered and not revealed.empty
+                       else "No plays revealed yet.")
+        else:
+            _PAGE_SIZE = 15
+            _all_rev = _matching.iloc[::-1].copy()
+            _total_plays = len(_all_rev)
+            _total_pages = max(1, (_total_plays + _PAGE_SIZE - 1) // _PAGE_SIZE)
+            if "recent_plays_page" not in st.session_state:
+                st.session_state.recent_plays_page = 1
+            _page = min(int(st.session_state.recent_plays_page), _total_pages)
+
+            _slice = _all_rev.iloc[(_page - 1) * _PAGE_SIZE : _page * _PAGE_SIZE]
+            recent_df = build_plays_df(_slice, hide_descriptions, reverse=False)
+            plays_table(recent_df)
+            with st.container(key="row_pager"):
+                col_prev, col_info, col_next = st.columns([1, 4, 1], wrap=False,
+                                                          vertical_alignment="center")
+            with col_prev:
+                if st.button("◀ Prev", disabled=(_page <= 1), key="prev_plays"):
+                    st.session_state.recent_plays_page = _page - 1
+                    st.rerun()
+            with col_info:
+                _count = (f"{_total_plays} of {len(revealed)} plays" if _filtered
+                          else f"{_total_plays} plays total")
+                st.caption(f"Page {_page} of {_total_pages}  ({_count})")
+            with col_next:
+                if st.button("Next ▶", disabled=(_page >= _total_pages), key="next_plays"):
+                    st.session_state.recent_plays_page = _page + 1
+                    st.rerun()
+    with _pt["Top plays"]:
+        # Ranked by win probability added (the swing in the game) or by EPA (the
+        # play's own value, whatever the score), a toggle away; keyed so the pick
+        # holds through reruns.
+        _top_by = st.segmented_control("Rank by", list(TOP_PLAY_MODES), default=TOP_PLAY_MODES[0],
+                                       key="_top_by", label_visibility="collapsed",
+                                       persist_state="page") or TOP_PLAY_MODES[0]
+        _by_epa = _top_by == "EPA"
+        if not revealed.empty:
+            _top = top_plays(revealed, home, away, by=_top_by)
+            if not _top.empty:
+                display_cols = ["Q", "Clock", "Off", "D&D", "Score", "For", "EPA", "WPA"]
+                if not hide_descriptions:
+                    display_cols = ["Q", "Clock", "Off", "D&D", "Score", "For", "Description", "EPA", "WPA"]
+                _top_display = _top[display_cols].copy()
+                _top_display.index = range(1, len(_top_display) + 1)
+
+                def _swing_color(val, strong: float):
+                    """Green above 0, red below; stronger past `strong`."""
+                    if pd.isna(val):
+                        return ""
+                    if val > strong:
+                        return "background-color: #d4edda; color: #155724"
+                    if val < -strong:
+                        return "background-color: #f8d7da; color: #721c24"
+                    if val > 0:
+                        return "background-color: #e8f5e9; color: #155724"
+                    return "background-color: #fdecea; color: #721c24"
+
+                # The ranked column is the colored one: EPA for the offense (green =
+                # good for it), WPA for the home team (green = home benefits).
+                styled_top = (smap(_top_display.style, _swing_color, strong=2.0, subset=["EPA"]) if _by_epa
+                              else smap(_top_display.style, _swing_color, strong=0.15, subset=["WPA"]))
+                styled_top = styled_top.format({"WPA": "{:+.3f}", "EPA": "{:+.2f}"}, na_rep="—")
+                styled_top = styled_top.set_properties(**{"text-align": "center"}).set_table_styles(
+                    [{"selector": "th", "props": [("text-align", "center"), ("font-weight", "bold")]}]
+                )
+                stat_table(styled_top)
+                st.caption("Ranked by the size of the play's EPA (expected points added for the offense) · "
+                           "green = good for the offense · red = good for the defense · For = the team it "
+                           "helped · WPA = change in home-team win probability"
+                           if _by_epa else
+                           "Ranked by the size of the play's WPA (change in home-team win probability) · "
+                           "green = home benefits · red = away benefits · EPA = the offense's expected "
+                           "points added on the play")
+            else:
+                st.caption("No EPA data available." if _by_epa else "No win probability data available.")
+        else:
+            st.caption("No plays revealed yet.")
+    with _pt["Explosive"]:
+        _exp_df = explosive_plays(revealed)
+        if not _exp_df.empty:
+            st.caption(f"{len(_exp_df)} explosive plays, longest first: passes of 15+ yards and "
+                       "runs of 10+.")
+            plays_table(build_plays_df(_exp_df, hide_descriptions, reverse=False))
+        else:
+            st.caption("No explosive plays yet." if not revealed.empty else "No plays revealed yet.")
+    if "4th downs" in _pt:
+        with _pt["4th downs"]:
+            if _sits4.empty:
+                st.caption("No 4th downs yet.")
+            else:
+                _calls4 = fourth_down_calls(_sits4, _wps4)
+                _n_off = int((_calls4["Verdict"].str.startswith("Should")).sum())
+                st.caption(f"{len(_calls4)} 4th-down decisions so far"
+                           + (f", {_n_off} against the model" if _n_off else "") + ".")
+                _cm4 = leagues.coach_model()
+                _cmp4 = None
+                if _cm4 is not None:
+                    _known4 = coach_picks(_cm4)
+                    # Starts at the next snap's pick, if one was made; its own key after that.
+                    if "_coach_recap" not in st.session_state and st.session_state.get("_coach_keep") in _known4:
+                        st.session_state["_coach_recap"] = st.session_state["_coach_keep"]
+                    _cmp4 = st.selectbox("Compare a coach", ["—", *_known4], key="_coach_recap", persist_state="page",
+                                         format_func=lambda n: n if n == "—" else coach_pick_label(_cm4, n),
+                                         help="What another head coach usually does on each of these 4th downs: "
+                                              "the ones with 300+ 4th downs (2019–2025) who go for it clearly "
+                                              "more or less than the average coach, most aggressive first.")
+                    _cmp4 = None if _cmp4 == "—" else _cmp4
+                stat_table(style_fourth_downs(fourth_down_table(_calls4, _cm4, _cmp4)), hide_index=True)
+                _sum4 = fourth_down_summary(_calls4)
+                st.caption(" · ".join(
+                    f"**{t}**: went {r['Go %']:.0%}, model says go {r['Model go %']:.0%}, "
+                    f"{r['WP lost']:.1f} WP points given up" for t, r in _sum4.iterrows()))
+                st.caption("Each option is the offense's win probability after it (nflfastR's WP model): "
+                           "going for it weighs a first down past the marker (or a touchdown) against the "
+                           "other team's ball at the spot, at the conversion rate for that distance (3rd and "
+                           "4th downs, NFL 2019–2025); the field goal nflfastR's make rate, a miss giving the "
+                           "ball at the spot of the kick; the punt the average spot the other team starts "
+                           "from after one from there. Best option underlined; a call within "
+                           f"{FOURTH_TOSS_UP * 100:.0f} WP point of it is Close. WP lost is in points. "
+                           "Coach usually: what the team's head coach most often does in spots like it "
+                           "(NFL 2019–2025, his lean shrunk toward the average coach); a coach picked above "
+                           "adds what he would usually do on each. "
+                           "Fakes count as going for it; regulation only. Checked by "
+                           "tools/validate_fourth_downs.py: in 2025 the chosen option's WP was within "
+                           "0.3 points of nflverse's after the play, on average, for every choice.")
+    if "Kicks" in _pt:
+        with _pt["Kicks"]:
+            if _kicks_df.empty:
+                st.caption("No kicks yet.")
+            else:
+                st.caption(f"Every field goal try and punt so far ({len(_kicks_df)}), with its result "
+                           "(a punt's net, In20, touchback or block) and EPA.")
+                stat_table(style_kick_log(_kicks_df), hide_index=True)
+
+# ---------- Flow ----------
+# How the game went: every drive on the field, then each offense's momentum
+# and the win probability, on the play timeline up to the cursor.
+elif _area == "Flow":
+    # ---------- Drive chart ----------
+    st.subheader("Drive chart", anchor="drive-chart")
+    if not revealed.empty:
+        _dc = drive_chart(revealed)
+        _spots = drive_field_spots(revealed)
+        if not _spots.empty:
+            st.plotly_chart(
+                drive_field_figure(_spots, home, away, team_colors, team_logos, team_nicks),
+                width='stretch', config={"displayModeBar": False},
+            )
+            st.caption(f"{home} drives left → right · {away} drives right → left · "
+                       "● start · ▶ end · one segment per play, ticks mark each snap · "
+                       "latest drive on top")
+        if not _dc.empty:
+            with st.expander(f"Drive table ({len(_dc)})", expanded=False, key="_exp_drive_table"):
+                stat_table(style_drive_chart(_dc), hide_index=True)
+        else:
+            st.caption("No drive data available.")
     else:
-        st.caption("No drive data available.")
-else:
-    st.caption("No plays revealed yet.")
+        st.caption("No plays revealed yet.")
 
-# ---------- Team stats ----------
-st.subheader("Team stats", anchor="team-stats")
-stat_df = team_stats(revealed, home, away)
-_baselines = leagues.stat_baselines(league, season)
-stat_table(style_stat_table(stat_df, away, home, _baselines, final=game_over(revealed)))
-st.caption(f"Colors show percentile vs {league.baseline_label} · green = top · red = bottom · "
-           "yards, plays, turnovers and time of possession are colored once the game is over · "
-           "EPA/play and SR count a pass or run a penalty wiped out (its EPA is the penalty's) · "
-           "ED SR: success rate on 1st and 2nd down, passes and runs · "
-           "CPOE: completion % over expected (nflfastR's model, points) · RYOE/att: rushing yards "
-           "over expected per designed run, vs the league's average run from the same down, "
-           "distance and field position")
+    # ---------- Win probability chart ----------
+    # x is each play's place on the play timeline, so overtime plots after
+    # regulation (and untimed college OT gets room) instead of on top of Q4.
+    _el_min = pd.Series(timeline.iloc[: len(revealed)].to_numpy() / 60.0, index=revealed.index)
+    if not hide_wp:
+        st.subheader("Momentum", anchor="momentum")
+        if not revealed.empty:
+            _mom_plays = revealed.assign(_el_min=_el_min)
+            _mom_scrimmage = (_mom_plays["pass_attempt"].fillna(0) == 1) | (_mom_plays["rush_attempt"].fillna(0) == 1)
+            if _mom_scrimmage.any():
+                st.caption("EPA/play over each offense's last 5 snaps (each capped at ±3 EPA, so one big play "
+                           "can't dominate), one panel per offense; bars are single snaps, uncapped. "
+                           "Solid lines end a quarter, dotted lines start a drive (D = the game's drive number), "
+                           "★ a touchdown, ◆ a field goal.")
+                fig_mom = momentum_figure(_mom_plays, home, away, team_colors, team_nicks,
+                                          max(elapsed_s / 60.0, 1.0))
+                st.plotly_chart(_touch_safe(fig_mom), width='stretch', config=_STATIC_CHART)
+            else:
+                st.caption("Not enough plays for momentum chart.")
 
-# ---------- Situational success rates ----------
-st.subheader("Situational success rates", anchor="situational")
-st.caption(f"Colors show percentile vs {league.baseline_label} · green = top · red = bottom · "
-           "CPOE and RYOE as in Team stats")
-_sr_subtotals = st.toggle("Early/late subtotals", value=False,
-                          help="Add rows totalling early downs (1st–2nd) and "
-                               "late downs (3rd–4th) over every distance.")
-sr_df, _sit_counts = situational_success_rate(revealed, home, away,
-                                              subtotals=_sr_subtotals)
-_sit_baselines = leagues.situational_baselines(league, season)
-stat_table(style_sr_table(sr_df, _sit_baselines, _sit_counts))
+        st.subheader("Win probability")
+        if not revealed.empty:
+            wp_df = revealed[["home_wp", "away_wp"]].assign(elapsed=_el_min).dropna()
+            wp_long = wp_df.melt(id_vars="elapsed", value_vars=["home_wp", "away_wp"],
+                                 var_name="team", value_name="wp")
+            wp_long["team"] = wp_long["team"].map({"home_wp": home, "away_wp": away})
+            _color_map = {home: team_colors.get(home, "#1f77b4"),
+                          away: team_colors.get(away, "#ff7f0e")}
+            fig = px.line(wp_long, x="elapsed", y="wp", color="team",
+                          color_discrete_map=_color_map,
+                          labels={"elapsed": "Game minutes elapsed", "wp": "Win probability"})
+            fig.update_yaxes(range=[0, 1])
+            # Lock x-axis to elapsed-so-far. Otherwise Plotly auto-fits to the data
+            # and the right edge silently moves forward as you scrub — and if the
+            # game went to OT, an axis ending at 75+ minutes is itself a spoiler.
+            x_cap = max(elapsed_s / 60.0, 1.0)
+            fig.update_xaxes(range=[0, x_cap])
+            fig.add_hline(y=0.5, line_dash="dash", line_color="gray", opacity=0.5)
+            for _x in wp_crossings(revealed, _el_min):
+                fig.add_vline(x=_x, line_dash="dash", line_color="gray", opacity=0.5)
+            fig.update_layout(height=320, margin=dict(l=10, r=10, t=30, b=10), legend_title_text="")
+            st.plotly_chart(_touch_safe(fig), width='stretch', config=_STATIC_CHART)
 
-_series_base = leagues.series_baselines(league, season)
-st.markdown("**Series success**")
-stat_table(style_series_table(series_success(revealed, [away, home]),
-                              _series_base.get("series")))
-st.caption("Series Conversion Rate (SCR): the share of series starting on 1st down that "
-           "earn a new first down or a touchdown, over every series and by the series' first "
-           "snap (# = series). A punt, field goal try, turnover or failed 4th down ends a "
-           "series unconverted; a series still going isn't counted yet, nor one opened by a kneel.")
-st.markdown("**By play type**")
-col_a, col_h = st.columns(2)
-for col, team in [(col_a, away), (col_h, home)]:
-    with col:
-        st.markdown(f"**{team}**")
-        stat_table(style_play_splits(play_splits(revealed, team), _series_base.get("splits")))
-st.caption("EPA/play and SR (EPA > 0) count snaps a penalty wiped out, as above; 1st% is the "
-           "share of real plays that earned a first down. Early downs = 1st–2nd, late = 3rd–4th; "
-           "no kneels or spikes. Colors show percentile vs team games in the "
-           f"{league.baseline_label}.")
+# ---------- Teams ----------
+# How each team is playing, a tab each: the team stats, by down and distance,
+# the line, kicking, run and pass tendencies, and charting.
+elif _area == "Teams":
+    _tt = st.tabs(["Stats", "Situations", "Line", "Kicking", "Tendencies", "Charting"])
+    with _tt[0]:
+        stat_df = team_stats(revealed, home, away)
+        _baselines = leagues.stat_baselines(league, season)
+        stat_table(style_stat_table(stat_df, away, home, _baselines, final=game_over(revealed)))
+        st.caption(f"Colors show percentile vs {league.baseline_label} · green = top · red = bottom · "
+                   "yards, plays, turnovers and time of possession are colored once the game is over · "
+                   "EPA/play and SR count a pass or run a penalty wiped out (its EPA is the penalty's) · "
+                   "ED SR: success rate on 1st and 2nd down, passes and runs · "
+                   "CPOE: completion % over expected (nflfastR's model, points) · RYOE/att: rushing yards "
+                   "over expected per designed run, vs the league's average run from the same down, "
+                   "distance and field position")
+    with _tt[1]:
+        st.caption(f"Colors show percentile vs {league.baseline_label} · green = top · red = bottom · "
+                   "CPOE and RYOE as in Team stats")
+        _sr_subtotals = st.toggle("Early/late subtotals", value=False, key="_sr_subtotals",
+                                  persist_state="page",
+                                  help="Add rows totalling early downs (1st–2nd) and "
+                                       "late downs (3rd–4th) over every distance.")
+        sr_df, _sit_counts = situational_success_rate(revealed, home, away,
+                                                      subtotals=_sr_subtotals)
+        _sit_baselines = leagues.situational_baselines(league, season)
+        stat_table(style_sr_table(sr_df, _sit_baselines, _sit_counts))
 
-# ---------- Kicking ----------
-# Each team's kicking and punting totals so far (field goals made/attempted
-# overall and by distance, the longest, extra points; punts with gross and net
-# average), then its kickers and punters, then every field goal try and punt.
-st.subheader("Kicking", anchor="kicking")
-st.caption("Kicking and punting")
-stat_table(style_kicking_table(special_teams_box(revealed, home, away)), hide_index=True)
-if hide_leaders:
-    st.caption("FG and its distance bands: made/attempted · Long: longest field goal made · "
-               "Avg / Net: gross and net yards per punt (net takes off the return and 20 a "
-               "touchback) · In20: punts that left the receiver inside his 20 · TB: touchbacks. "
-               "Kickers and punters are hidden with the player leaders (Spoiler shield).")
-else:
+        _series_base = leagues.series_baselines(league, season)
+        st.markdown("**Series success**")
+        stat_table(style_series_table(series_success(revealed, [away, home]),
+                                      _series_base.get("series")))
+        st.caption("Series Conversion Rate (SCR): the share of series starting on 1st down that "
+                   "earn a new first down or a touchdown, over every series and by the series' first "
+                   "snap (# = series). A punt, field goal try, turnover or failed 4th down ends a "
+                   "series unconverted; a series still going isn't counted yet, nor one opened by a kneel.")
+        st.markdown("**By play type**")
+        col_a, col_h = st.columns(2)
+        for col, team in [(col_a, away), (col_h, home)]:
+            with col:
+                st.markdown(f"**{team}**")
+                stat_table(style_play_splits(play_splits(revealed, team), _series_base.get("splits")))
+        st.caption("EPA/play and SR (EPA > 0) count snaps a penalty wiped out, as above; 1st% is the "
+                   "share of real plays that earned a first down. Early downs = 1st–2nd, late = 3rd–4th; "
+                   "no kneels or spikes. Colors show percentile vs team games in the "
+                   f"{league.baseline_label}.")
+    with _tt[2]:
+        st.caption(f"Each team's offensive line; the other column is its defensive front's side. "
+                   f"Colors show percentile vs {league.baseline_label} · green = top · red = bottom")
+        line_df = line_play_stats(revealed, home, away, drop=_line_drop)
+        stat_table(style_line_table(line_df, leagues.line_baselines(league, season)))
+        st.caption(f"Dropbacks include sacks; QB hits include sacks. Designed runs leave out "
+                   f"kneels and scrambles: stuffed = no gain or a loss, explosive = {EXPLOSIVE_RUN_YDS}+ yards. "
+                   f"OL penalties: holding, false starts and ineligible man downfield on the "
+                   f"offense, per snap (pass, run or no-play).")
+    with _tt[3]:
+        # Each team's kicking and punting totals so far (field goals made/attempted
+        # overall and by distance, the longest, extra points; punts with gross and net
+        # average). Its kickers and punters are in Players, every kick in Plays.
+        st.caption("Kicking and punting")
+        stat_table(style_kicking_table(special_teams_box(revealed, home, away)), hide_index=True)
+        st.caption("FG and its distance bands: made/attempted · Long: longest field goal made · "
+                   "Avg / Net: gross and net yards per punt (net takes off the return and 20 a "
+                   "touchback) · In20: punts that left the receiver inside his 20 · TB: touchbacks. "
+                   + ("Kickers and punters are hidden with the player leaders (Spoiler shield)."
+                      if hide_leaders else
+                      "Each kicker and punter: **Players**; every field goal try and punt: **Plays** → Kicks."))
+    with _tt[4]:
+        _tend_downs = st.segmented_control("Downs", list(TENDENCY_DOWNS), default="All downs",
+                                           key="_tend_downs", label_visibility="collapsed",
+                                           persist_state="page") or "All downs"
+        _tend_base = leagues.tendency_baselines(league, season).get(_tend_downs, {})
+        _tend_air = has_air_yards(revealed)
+        _tend_any = False
+        col_a, col_h = st.columns(2)
+        for col, team in [(col_a, away), (col_h, home)]:
+            with col:
+                st.markdown(f"**{team}**")
+                _runs = run_tendencies(revealed, team, league.run_gaps, TENDENCY_DOWNS[_tend_downs])
+                _passes = pass_tendencies(revealed, team, TENDENCY_DOWNS[_tend_downs], _tend_air)
+                st.caption(f"Runs · {_runs['Plays'].sum()} with a direction")
+                if _runs["Plays"].sum():
+                    st.plotly_chart(run_tendency_figure(_runs, _tend_base.get("runs")), width='stretch',
+                                    config={"displayModeBar": False})
+                st.caption(f"Passes · {_passes['Plays'].sum()} with a direction")
+                if _passes["Plays"].sum():
+                    st.plotly_chart(pass_tendency_figure(_passes, _tend_base.get("air" if _tend_air else "text")), width='stretch',
+                                    config={"displayModeBar": False})
+                _tend_any = _tend_any or bool(_runs["Plays"].sum() or _passes["Plays"].sum())
+        if _tend_any:
+            _gap_note = " (LE = left end … Mid … RE = right end)" if league.run_gaps else ""
+            st.caption("From the offense's side: left is the quarterback's left. Runs: share of designed "
+                       f"runs (no kneels or scrambles), under each gap{_gap_note} its carries · yards per "
+                       "carry; the grey dash is the league's share. Passes: attempts · share, completions · "
+                       "EPA/play, by air yards past the line of scrimmage"
+                       + ("" if _tend_air else " (this feed has none, so by the play text's short/deep)")
+                       + "; sacks aren't thrown, so they're out. Plays whose text names no direction "
+                       "are left out. Colors are EPA/play (green above 0, red below). League = "
+                       f"{league.baseline_label}.")
+        elif not revealed.empty:
+            st.caption("This game's play text gives no run or pass directions.")
+    with _tt[5]:
+        # Over the revealed plays only, like every section: the charting is per play
+        # (FTN's rows by play id, the text's formation), so it grows snap by snap and
+        # nothing past the cursor is read. Whether FTN has charted the game at all is
+        # a fact about the data (loaded.charted), not about what happened in it.
+        _charting_block(ranks=full_game)
+
+# ---------- Players ----------
+# Each team's leaders side by side, one kind at a time: passing, rushing,
+# receiving, defense, then the kickers and punters. Not offered with Hide
+# player leaders (Spoiler shield).
+elif _area == "Players":
+    _player_baselines = leagues.player_baselines(league, season)
+    st.caption(f"SR%, aDOT and EPA/play colors show percentile vs player games in the "
+               f"{league.baseline_label} · green = top · red = bottom · only players with "
+               f"{PLAYER_MIN_PLAYS['passing']}+ dropbacks, {PLAYER_MIN_PLAYS['rushing']}+ "
+               f"carries or {PLAYER_MIN_PLAYS['receiving']}+ targets are colored"
+               + (" · Yr: class year on the season's roster" if class_years else "")
+               + (f" · {draft_note(season)}" if draft_board else ""))
+    for _kind, _n in [("passing", 3), ("rushing", 4), ("receiving", 8), ("defense", 10)]:
+        st.subheader(_kind.capitalize())
+        for col, team in zip(st.columns(2), (away, home)):
+            with col:
+                st.markdown(f"**{team}**")
+                if _kind == "defense":
+                    _lead_df = top_defenders(revealed, team, _n, drop=missing_stats)
+                else:
+                    _lead_df = top_players(revealed, team, _kind, _n, drop=missing_stats)
+                _lead_df = with_draft(with_class_year(_lead_df, class_years, team), draft_board, team)
+                if _lead_df.empty:
+                    st.caption("No data yet")
+                elif _kind == "defense":
+                    stat_table(style_defense_table(_lead_df), hide_index=True)
+                else:
+                    stat_table(style_player_table(_lead_df, _kind, _player_baselines),
+                               hide_index=True)
+    st.subheader("Kicking and punting")
     col_a, col_h = st.columns(2)
     for col, team in [(col_a, away), (col_h, home)]:
         with col:
@@ -1630,363 +1591,410 @@ else:
                         _st_df, class_years, team), draft_board, team)), hide_index=True)
                 else:
                     st.caption("None yet")
-    _kicks_df = kick_log(revealed)
-    with st.expander(f"Field goal tries and punts ({len(_kicks_df)})", expanded=False,
-                     key="_exp_kicks"):
-        if _kicks_df.empty:
-            st.caption("No kicks yet.")
-        else:
-            stat_table(style_kick_log(_kicks_df), hide_index=True)
     st.caption("FG and its distance bands: made/attempted · Long: longest made (yds) · FG EPA / "
                "Punt EPA: expected points his tries or punts added · Avg / Net: gross and net yards "
                "per punt (net takes off the return and 20 a touchback) · In20: punts that left the "
                "receiver inside his 20 · TB: touchbacks.")
 
-# ---------- Line play ----------
-st.subheader("Line play", anchor="line-play")
-st.caption(f"Each team's offensive line; the other column is its defensive front's side. "
-           f"Colors show percentile vs {league.baseline_label} · green = top · red = bottom")
-line_df = line_play_stats(revealed, home, away, drop=_line_drop)
-stat_table(style_line_table(line_df, leagues.line_baselines(league, season)))
-st.caption(f"Dropbacks include sacks; QB hits include sacks. Designed runs leave out "
-           f"kneels and scrambles: stuffed = no gain or a loss, explosive = {EXPLOSIVE_RUN_YDS}+ yards. "
-           f"OL penalties: holding, false starts and ineligible man downfield on the "
-           f"offense, per snap (pass, run or no-play).")
-
-# ---------- Tendencies ----------
-st.subheader("Tendencies", anchor="tendencies")
-_tend_downs = st.segmented_control("Downs", list(TENDENCY_DOWNS), default="All downs",
-                                   key="_tend_downs", label_visibility="collapsed") or "All downs"
-_tend_base = leagues.tendency_baselines(league, season).get(_tend_downs, {})
-_tend_air = has_air_yards(revealed)
-_tend_any = False
-col_a, col_h = st.columns(2)
-for col, team in [(col_a, away), (col_h, home)]:
-    with col:
-        st.markdown(f"**{team}**")
-        _runs = run_tendencies(revealed, team, league.run_gaps, TENDENCY_DOWNS[_tend_downs])
-        _passes = pass_tendencies(revealed, team, TENDENCY_DOWNS[_tend_downs], _tend_air)
-        st.caption(f"Runs · {_runs['Plays'].sum()} with a direction")
-        if _runs["Plays"].sum():
-            st.plotly_chart(run_tendency_figure(_runs, _tend_base.get("runs")), width='stretch',
-                            config={"displayModeBar": False})
-        st.caption(f"Passes · {_passes['Plays'].sum()} with a direction")
-        if _passes["Plays"].sum():
-            st.plotly_chart(pass_tendency_figure(_passes, _tend_base.get("air" if _tend_air else "text")), width='stretch',
-                            config={"displayModeBar": False})
-        _tend_any = _tend_any or bool(_runs["Plays"].sum() or _passes["Plays"].sum())
-if _tend_any:
-    _gap_note = " (LE = left end … Mid … RE = right end)" if league.run_gaps else ""
-    st.caption("From the offense's side: left is the quarterback's left. Runs: share of designed "
-               f"runs (no kneels or scrambles), under each gap{_gap_note} its carries · yards per "
-               "carry; the grey dash is the league's share. Passes: attempts · share, completions · "
-               "EPA/play, by air yards past the line of scrimmage"
-               + ("" if _tend_air else " (this feed has none, so by the play text's short/deep)")
-               + "; sacks aren't thrown, so they're out. Plays whose text names no direction "
-               "are left out. Colors are EPA/play (green above 0, red below). League = "
-               f"{league.baseline_label}.")
-elif not revealed.empty:
-    st.caption("This game's play text gives no run or pass directions.")
-
-# ---------- Charting ----------
-# Over the revealed plays only, like every section: the charting is per play
-# (FTN's rows by play id, the text's formation), so it grows snap by snap and
-# nothing past the cursor is read. Whether FTN has charted the game at all is
-# a fact about the data (loaded.charted), not about what happened in it.
-if not full_game:
-    st.subheader("Charting", anchor="charting")
-    _charting_block()
-
-# ---------- Player leaders ----------
-if not hide_leaders:
-    st.subheader("Player leaders", anchor="player-leaders")
-    _player_baselines = leagues.player_baselines(league, season)
-    st.caption(f"SR%, aDOT and EPA/play colors show percentile vs player games in the "
-               f"{league.baseline_label} · green = top · red = bottom · only players with "
-               f"{PLAYER_MIN_PLAYS['passing']}+ dropbacks, {PLAYER_MIN_PLAYS['rushing']}+ "
-               f"carries or {PLAYER_MIN_PLAYS['receiving']}+ targets are colored"
-               + (" · Yr: class year on the season's roster" if class_years else "")
-               + (f" · {draft_note(season)}" if draft_board else ""))
-    col_a, col_h = st.columns(2)
-    for col, team in [(col_a, away), (col_h, home)]:
-        with col:
-            st.markdown(f"**{team}**")
-            for _kind, _n in [("passing", 3), ("rushing", 4), ("receiving", 8)]:
-                _lead_df = with_draft(with_class_year(top_players(revealed, team, _kind, _n,
-                                                                  drop=missing_stats),
-                                                      class_years, team), draft_board, team)
-                st.caption(_kind.capitalize())
-                if not _lead_df.empty:
-                    stat_table(style_player_table(_lead_df, _kind, _player_baselines),
-                               hide_index=True)
-                else:
-                    st.caption("No data yet")
-            _def_df = with_draft(with_class_year(top_defenders(revealed, team, 10, drop=missing_stats),
-                                                 class_years, team), draft_board, team)
-            st.caption("Defense")
-            if not _def_df.empty:
-                stat_table(style_defense_table(_def_df), hide_index=True)
+# ---------- AI ----------
+# On request: a spoiler-free preview of the game, a summary of what's been
+# unlocked so far, and two analysts talking it over (the booth).
+elif _area == "AI":
+    # ---------- Spoiler-free preview ----------
+    # The Matchup page's preview of this game, written from the season before it:
+    # leagues.pregame() takes only the weeks ahead of the game's own, so nothing
+    # of this game or later ones can show, and it doesn't depend on the cursor.
+    # The job runs as the game summary's does (on_click records the request, the
+    # first run to get here builds the context and starts the worker, a fragment
+    # polls for the result), under its own `_pv_` keys.
+    _PREGAME_POLL_SECS = 3
+    _providers = game_summary.configured_providers(_setting)
+    _pv_key = (league.name, season, game_id)
+    _pv_job = st.session_state.get("_pv_job")
+    if st.session_state.get("_pv_requested") not in (None, _pv_key) or (
+            _pv_job is not None and "_pv_requested" in st.session_state):
+        del st.session_state["_pv_requested"]
+    st.subheader("🔮 Before kickoff", anchor="preview")
+    st.caption("A spoiler-free preview, from the season before this game.")
+    if not _providers:
+        st.caption("Add `MOONSHOT_API_KEY` (Kimi) or `ANTHROPIC_API_KEY` (Claude) to "
+                   "`.streamlit/secrets.toml` or the environment to get a preview of the game.")
+    else:
+        # The default provider (SUMMARY_PROVIDER, else Kimi, else the one with a key).
+        _pv_prov = next(iter(_providers))
+        st.button("Writing the preview…" if _pv_job is not None and _pv_job["key"] == _pv_key
+                       else ("Update preview" if _pv_key in st.session_state.get("_pv_previews", {})
+                             else "Preview this game"),
+                       disabled=_pv_job is not None,
+                       on_click=lambda k=_pv_key: st.session_state.update(_pv_requested=k),
+                       help="Uses only the games played before this one (the season numbers, "
+                            "injury reports and betting line), never this game or any after it.")
+        if st.session_state.get("_pv_requested") == _pv_key:
+            with st.spinner("Reading the season so far…"):
+                _pg = leagues.pregame(league, season, stamp, game_row)
+            if _pg.context is None:
+                st.session_state["_pv_error"] = {"key": _pv_key, "text": _pg.reason}
             else:
-                st.caption("No data yet")
+                _future, _progress = game_summary.submit_preview(_pg.context, _providers[_pv_prov])
+                st.session_state["_pv_job"] = {"future": _future, "progress": _progress, "key": _pv_key,
+                                               "started": time.time(), "matchups": _pg.matchups,
+                                               "selection": _pg.context.selection}
+                st.session_state.pop("_pv_error", None)
+            del st.session_state["_pv_requested"]
+            st.rerun()  # redraw the button as busy, and start the fragment polling
 
-# ---------- Win probability chart ----------
-# x is each play's place on the play timeline, so overtime plots after
-# regulation (and untimed college OT gets room) instead of on top of Q4.
-_el_min = pd.Series(timeline.iloc[: len(revealed)].to_numpy() / 60.0, index=revealed.index)
-if not hide_wp:
-    st.subheader("Momentum", anchor="momentum")
-    if not revealed.empty:
-        _mom_plays = revealed.assign(_el_min=_el_min)
-        _mom_scrimmage = (_mom_plays["pass_attempt"].fillna(0) == 1) | (_mom_plays["rush_attempt"].fillna(0) == 1)
-        if _mom_scrimmage.any():
-            st.caption("EPA/play over each offense's last 5 snaps (each capped at ±3 EPA, so one big play "
-                       "can't dominate), one panel per offense; bars are single snaps, uncapped. "
-                       "Solid lines end a quarter, dotted lines start a drive (D = the game's drive number), "
-                       "★ a touchdown, ◆ a field goal.")
-            fig_mom = momentum_figure(_mom_plays, home, away, team_colors, team_nicks,
-                                      max(elapsed_s / 60.0, 1.0))
-            st.plotly_chart(_touch_safe(fig_mom), width='stretch', config=_STATIC_CHART)
-        else:
-            st.caption("Not enough plays for momentum chart.")
 
-    st.subheader("Win probability")
-    if not revealed.empty:
-        wp_df = revealed[["home_wp", "away_wp"]].assign(elapsed=_el_min).dropna()
-        wp_long = wp_df.melt(id_vars="elapsed", value_vars=["home_wp", "away_wp"],
-                             var_name="team", value_name="wp")
-        wp_long["team"] = wp_long["team"].map({"home_wp": home, "away_wp": away})
-        _color_map = {home: team_colors.get(home, "#1f77b4"),
-                      away: team_colors.get(away, "#ff7f0e")}
-        fig = px.line(wp_long, x="elapsed", y="wp", color="team",
-                      color_discrete_map=_color_map,
-                      labels={"elapsed": "Game minutes elapsed", "wp": "Win probability"})
-        fig.update_yaxes(range=[0, 1])
-        # Lock x-axis to elapsed-so-far. Otherwise Plotly auto-fits to the data
-        # and the right edge silently moves forward as you scrub — and if the
-        # game went to OT, an axis ending at 75+ minutes is itself a spoiler.
-        x_cap = max(elapsed_s / 60.0, 1.0)
-        fig.update_xaxes(range=[0, x_cap])
-        fig.add_hline(y=0.5, line_dash="dash", line_color="gray", opacity=0.5)
-        for _x in wp_crossings(revealed, _el_min):
-            fig.add_vline(x=_x, line_dash="dash", line_color="gray", opacity=0.5)
-        fig.update_layout(height=320, margin=dict(l=10, r=10, t=30, b=10), legend_title_text="")
-        st.plotly_chart(_touch_safe(fig), width='stretch', config=_STATIC_CHART)
+    @st.fragment(run_every=_PREGAME_POLL_SECS if "_pv_job" in st.session_state else None)
+    def _pregame_result() -> None:
+        """The preview, or that it's being written, or why it can't be."""
+        job = st.session_state.get("_pv_job")
+        if job and job["future"].done():
+            try:
+                res = job["future"].result()
+            except Exception as e:  # SummaryError, or anything the worker didn't expect
+                st.session_state["_pv_error"] = {
+                    "key": job["key"],
+                    "text": str(e) if isinstance(e, game_summary.SummaryError) else f"The preview failed: {e}"}
+            else:
+                st.session_state["_pv_previews"] = {
+                    **st.session_state.get("_pv_previews", {}),
+                    job["key"]: {"text": res.text, "model": res.model, "selection": job["selection"],
+                                 "matchups": job["matchups"]}}
+            del st.session_state["_pv_job"]
+            st.rerun()  # a full run: the button frees up, and polling stops
+        if job and job["key"] == _pv_key:
+            with st.status(f"🔮 {job['progress'].status}… ({time.time() - job['started']:.0f}s)",
+                           state="running"):
+                st.caption("The preview shows up here when it's ready; you can keep watching meanwhile.")
+        err = st.session_state.get("_pv_error")
+        if err and err["key"] == _pv_key:
+            st.info(err["text"])
+        preview = st.session_state.get("_pv_previews", {}).get(_pv_key)
+        if preview:
+            # Open when written; the viewer can fold it away, and it stays folded
+            # (keyed) through reruns and later previews.
+            with st.expander("🔮 Preview", expanded=True, key="_exp_ai_preview"):
+                st.markdown(preview["text"])
+                st.caption(f"{preview['model']} · {preview['selection']}")
+            with st.expander("The numbers behind it"):
+                _tints = dict(zip((away, home), MATCHUP_TINTS))
+                for off, def_ in ((away, home), (home, away)):
+                    st.markdown(f"**When {off} has the ball** · {off} offense vs {def_} defense")
+                    stat_table(style_matchup_table(preview["matchups"][off], off, def_, _tints))
+                st.caption("Season numbers before this game, as on the Matchup page: each value with its "
+                           "place among the teams, **Edge** the percentile points by which the better "
+                           "unit leads, **Proj.** a guess for the game.")
 
-# ---------- Top plays ----------
-# Ranked by win probability added (the swing in the game) or by EPA (the
-# play's own value, whatever the score), a toggle away; keyed so the pick
-# holds through reruns.
-st.subheader("Top plays", anchor="top-plays")
-_top_by = st.segmented_control("Rank by", list(TOP_PLAY_MODES), default=TOP_PLAY_MODES[0],
-                               key="_top_by", label_visibility="collapsed") or TOP_PLAY_MODES[0]
-_by_epa = _top_by == "EPA"
-if not revealed.empty:
-    _top = top_plays(revealed, home, away, by=_top_by)
-    if not _top.empty:
-        display_cols = ["Q", "Clock", "Off", "D&D", "Score", "For", "EPA", "WPA"]
-        if not hide_descriptions:
-            display_cols = ["Q", "Clock", "Off", "D&D", "Score", "For", "Description", "EPA", "WPA"]
-        _top_display = _top[display_cols].copy()
-        _top_display.index = range(1, len(_top_display) + 1)
 
-        def _swing_color(val, strong: float):
-            """Green above 0, red below; stronger past `strong`."""
-            if pd.isna(val):
-                return ""
-            if val > strong:
-                return "background-color: #d4edda; color: #155724"
-            if val < -strong:
-                return "background-color: #f8d7da; color: #721c24"
-            if val > 0:
-                return "background-color: #e8f5e9; color: #155724"
-            return "background-color: #fdecea; color: #721c24"
+    _pregame_result()
 
-        # The ranked column is the colored one: EPA for the offense (green =
-        # good for it), WPA for the home team (green = home benefits).
-        styled_top = (smap(_top_display.style, _swing_color, strong=2.0, subset=["EPA"]) if _by_epa
-                      else smap(_top_display.style, _swing_color, strong=0.15, subset=["WPA"]))
-        styled_top = styled_top.format({"WPA": "{:+.3f}", "EPA": "{:+.2f}"}, na_rep="—")
-        styled_top = styled_top.set_properties(**{"text-align": "center"}).set_table_styles(
-            [{"selector": "th", "props": [("text-align", "center"), ("font-weight", "bold")]}]
+    # ---------- AI game summary ----------
+    # An agent reads the same stats as the sections below, built from `revealed`
+    # only, and explains the score so far. It runs only when asked, and the result
+    # is kept until the next request.
+    #
+    # A full rerun stops the running script and starts a new one at once
+    # (Streamlit's runner.fastReruns), and a live game reruns every 10-30 s while
+    # a summary takes a minute or more. So nothing here waits on one run:
+    # - the click is recorded by the button's on_click callback, which runs at the
+    #   start of the click's run, in `_summary_requested` (game id). The first run
+    #   to get this far with it set starts the job, so a click whose run is cut
+    #   short still counts;
+    # - the summary is written on a worker thread (game_summary.submit), kept in
+    #   `_summary_job` with where the viewer was;
+    # - the result is shown by a fragment that, while a job is out, reruns on its
+    #   own every few seconds to collect it. Fragment reruns never cancel a full
+    #   run (they queue behind it), so they can't starve the page the way polling
+    #   with full reruns can when runs are slow, and they work on replays, where
+    #   nothing else reruns the page.
+    # The button stays outside the fragment: a fragment click queued behind a slow
+    # full run is dropped when the next full rerun replaces it.
+    # State is written before what it replaces is cleared, so a run cut off in
+    # between leaves work to redo, never a lost click or result.
+    _SUMMARY_POLL_SECS = 3
+
+
+    def _game_context() -> game_summary.GameContext:
+        """What the AI summary and the booth may look at: the sections' stats,
+        built from `revealed` only."""
+        _season_baselines = leagues.stat_baselines(league, season)
+        _stats = team_stats(revealed, home, away)
+        _sit, _sit_n = situational_success_rate(revealed, home, away)
+        _line = line_play_stats(revealed, home, away, drop=_line_drop)
+        return game_summary.GameContext(
+            home=home, away=away, revealed=revealed,
+            league=league.key,
+            line_play=_line,
+            line_pct=stat_percentiles(_line, leagues.line_baselines(league, season),
+                                      LINE_LOWER_IS_BETTER),
+            run_gaps=league.run_gaps,
+            tendency_baselines=leagues.tendency_baselines(league, season),
+            records=records.summary_records(_records), records_note=_record_tip,
+            boxscore=boxscore(revealed, home, away),
+            scoring=scoring_timeline(revealed, home, away),
+            team_stats=_stats, team_pct=stat_percentiles(_stats, _season_baselines,
+                                                            final=game_over(revealed)),
+            situational=_sit, situational_counts=_sit_n,
+            drives=drive_chart(revealed),
+            top_wpa=top_plays_wpa(revealed, home, away),
+            explosive=explosive_plays(revealed),
+            leaders={
+                **{(t, k): with_draft(with_class_year(top_players(revealed, t, k, n, drop=missing_stats),
+                                                      class_years, t), draft_board, t)
+                   for t in (away, home)
+                   for k, n in (("passing", 3), ("rushing", 4), ("receiving", 8))},
+                **{(t, "defense"): with_draft(with_class_year(top_defenders(revealed, t, 10,
+                                                                            drop=missing_stats),
+                                                              class_years, t), draft_board, t)
+                   for t in (away, home)},
+            },
         )
-        stat_table(styled_top)
-        st.caption("Ranked by the size of the play's EPA (expected points added for the offense) · "
-                   "green = good for the offense · red = good for the defense · For = the team it "
-                   "helped · WPA = change in home-team win probability"
-                   if _by_epa else
-                   "Ranked by the size of the play's WPA (change in home-team win probability) · "
-                   "green = home benefits · red = away benefits · EPA = the offense's expected "
-                   "points added on the play")
+
+
+
+    st.subheader("🧠 Why the score is what it is")
+    _providers = game_summary.configured_providers(_setting)
+    _job = st.session_state.get("_summary_job")
+    # A request made on another game (the viewer switched since) or while a job
+    # is already out is dropped.
+    if st.session_state.get("_summary_requested") not in (None, game_id) or (
+            _job is not None and "_summary_requested" in st.session_state):
+        del st.session_state["_summary_requested"]
+    if not _providers:
+        st.caption("Add `MOONSHOT_API_KEY` (Kimi) or `ANTHROPIC_API_KEY` (Claude) to "
+                   "`.streamlit/secrets.toml` or the environment to get an AI summary of "
+                   "what you've watched.")
+    elif revealed.empty:
+        st.caption("No plays revealed yet.")
     else:
-        st.caption("No EPA data available." if _by_epa else "No win probability data available.")
-else:
-    st.caption("No plays revealed yet.")
-
-# ---------- The booth ----------
-# Two AI analysts talk the game over, one per team (game_summary.discuss()),
-# and the viewer can jump in from the chat box (game_summary.reply(): each
-# analyst answers once). Same flow and spoiler gate as the summary, under
-# `_talk_` keys: a callback records the request, the first run to get here
-# starts the worker, and a polling fragment shows each line as it's written.
-# `_talks[game_id]` keeps every conversation of the session, oldest first, each
-# with the anchor it was written at; one is shown only while that anchor is
-# within the unlocked edge. Each can be downloaded as Markdown, which is how
-# a conversation outlives the session.
-_TALKS_KEPT = 10
-st.subheader("🎙️ The booth", anchor="booth")
-_talk_job = st.session_state.get("_talk_job")
-_talk_edge = cursor_anchor(timeline, cursor_max) if not revealed.empty else None
-_talks = st.session_state.setdefault("_talks", {}).get(game_id, [])
-
-
-def _visible_talk(i: int) -> bool:
-    return _talk_edge is not None and _talks[i]["anchor"] <= _talk_edge
+        _prov = next(iter(_providers))  # the default provider, as for the preview
+        _has_summary = (st.session_state.get("_summary") or {}).get("game_id") == game_id
+        st.button("Writing the summary…" if _job is not None and _job["game_id"] == game_id
+                        else ("Update summary" if _has_summary else "Explain the score so far"),
+                        disabled=_job is not None,
+                        on_click=lambda gid=game_id: st.session_state.update(_summary_requested=gid),
+                        help="Only the plays you've unlocked are sent to the model.")
+        if st.session_state.get("_summary_requested") == game_id:
+            _ctx = _game_context()
+            _future, _progress = game_summary.submit(_ctx, _providers[_prov])
+            st.session_state["_summary_job"] = {
+                "future": _future, "progress": _progress,
+                "game_id": game_id, "started": time.time(),
+                "anchor": cursor_anchor(timeline, cursor_idx),
+                "as_of": f"{game_summary.game_status(revealed)[0]}, play {cursor_idx + 1}",
+            }
+            st.session_state.pop("_summary_error", None)
+            del st.session_state["_summary_requested"]
+            st.rerun()  # redraw the button as busy, and start the fragment polling
 
 
-# The talk a jump-in adds to: the latest one, if it's shown.
-_talk_base = len(_talks) - 1 if _talks and _visible_talk(len(_talks) - 1) else None
-# A request made on another game or while a job is out is dropped.
-for _k in ("_talk_requested", "_talk_reply"):
-    _req = st.session_state.get(_k)
-    if _req is not None and (_req[0] != game_id or _talk_job is not None):
-        del st.session_state[_k]
-_booth_ready = bool(_providers) and not revealed.empty
-if not _providers:
-    st.caption("Add `MOONSHOT_API_KEY` (Kimi) or `ANTHROPIC_API_KEY` (Claude) to "
-               "`.streamlit/secrets.toml` or the environment to have two AI analysts "
-               "talk the game over.")
-elif revealed.empty:
-    st.caption("No plays revealed yet.")
-else:
-    _speakers = game_summary.DEBATE_SPEAKERS
-    st.button("They're talking…" if _talk_job is not None and _talk_job["game_id"] == game_id
-              else ("New conversation" if _talk_base is not None else "Let them talk it over"),
-              disabled=_talk_job is not None,
-              on_click=lambda gid=game_id: st.session_state.update(_talk_requested=(gid,)),
-              help=f"{_speakers[0]} covers {away}, {_speakers[1]} covers {home}. "
-                   "Only the plays you've unlocked are sent to the models. The conversation "
-                   "before is kept below.")
-
-
-def _start_talk(kind: str, fan_text: str = "") -> None:
-    ctx, provs = _game_context(), list(_providers.values())
-    if kind == "reply":
-        base = _talks[_talk_base]["lines"] if _talk_base is not None else []
-        future, progress = game_summary.submit_reply(ctx, provs, base, fan_text)
-    else:
-        future, progress = game_summary.submit_discussion(ctx, provs)
-    st.session_state["_talk_job"] = {
-        "future": future, "progress": progress, "game_id": game_id, "started": time.time(),
-        "kind": kind, "base": _talk_base if kind == "reply" else None,
-        "anchor": cursor_anchor(timeline, cursor_idx),
-        "as_of": f"{game_summary.game_status(revealed)[0]}, play {cursor_idx + 1}",
-    }
-    st.session_state.pop("_talk_error", None)
-
-
-if _booth_ready and st.session_state.get("_talk_requested"):
-    _start_talk("new")
-    del st.session_state["_talk_requested"]
-    st.rerun()
-
-
-def _booth_lines(lines) -> None:
-    """The lines as chat bubbles: each analyst with the logo of the team
-    covered, the viewer's own lines as "You"."""
-    for ln in lines:
-        if ln.speaker == game_summary.FAN:
-            with st.chat_message("user", avatar="🗣️"):
-                st.markdown(f"**You** · {ln.text}")
-            continue
-        logo = team_logos.get(ln.team) or None
-        with st.chat_message(ln.speaker, avatar=logo or ("🟠" if ln.team == away else "🔵")):
-            st.markdown(f"**{ln.speaker}** · {_names.get(ln.team, ln.team)}")
-            st.markdown(ln.text)
-
-
-def _talk_download(talk: dict, n: int) -> None:
-    title = f"The booth: {_names.get(away, away)} at {_names.get(home, home)}, {season}"
-    st.download_button(
-        "💾 Save conversation", key=f"_talk_dl_{game_id}_{n}", on_click="ignore",
-        data=game_summary.discussion_markdown(talk["lines"], title, talk["as_of"], _names),
-        file_name=f"booth_{season}_{away}_at_{home}_{n + 1}.md", mime="text/markdown")
-
-
-@st.fragment(run_every=_SUMMARY_POLL_SECS if "_talk_job" in st.session_state else None)
-def _booth_result() -> None:
-    """The conversation, the one being written, or why it failed."""
-    job = st.session_state.get("_talk_job")
-    if job and job["future"].done():
-        try:
-            res = job["future"].result()
-        except Exception as e:
-            st.session_state["_talk_error"] = {
-                "game_id": job["game_id"],
-                "text": str(e) if isinstance(e, game_summary.SummaryError) else f"The booth failed: {e}"}
-        else:
-            talks = list(st.session_state["_talks"].get(job["game_id"], []))
-            models = {ln.model for ln in res.lines if ln.model}
-            if job["base"] is not None and job["base"] < len(talks):
-                old = talks[job["base"]]
-                later = job["anchor"] >= old["anchor"]
-                talks[job["base"]] = {
-                    "lines": res.lines, "models": sorted(models | set(old["models"])),
-                    "anchor": job["anchor"] if later else old["anchor"],
-                    "as_of": job["as_of"] if later else old["as_of"]}
+    @st.fragment(run_every=_SUMMARY_POLL_SECS if "_summary_job" in st.session_state else None)
+    def _summary_result() -> None:
+        """The summary, or that it's being written, or why it failed."""
+        job = st.session_state.get("_summary_job")
+        if job and job["future"].done():
+            try:
+                res = job["future"].result()
+            except Exception as e:  # SummaryError, or anything the worker didn't expect
+                st.session_state["_summary_error"] = {
+                    "game_id": job["game_id"],
+                    "text": str(e) if isinstance(e, game_summary.SummaryError) else f"The summary failed: {e}"}
             else:
-                talks = (talks + [{"lines": res.lines, "models": sorted(models),
-                                   "anchor": job["anchor"], "as_of": job["as_of"]}])[-_TALKS_KEPT:]
-            st.session_state["_talks"] = {**st.session_state["_talks"], job["game_id"]: talks}
-        del st.session_state["_talk_job"]
-        st.rerun()
-    if job and job["game_id"] == game_id:
-        p = job["progress"]
-        # Lines written so far, behind the same gate as a finished talk.
-        if _talk_edge is not None and job["anchor"] <= _talk_edge and p.lines:
-            with st.expander(f"🎙️ Conversation ({len(p.lines)} lines)", expanded=True,
-                             key="_exp_ai_booth"):
-                _booth_lines(list(p.lines))
-        with st.status(f"🎙️ {p.status}… ({time.time() - job['started']:.0f}s)", state="running"):
-            for step in p.steps:
-                st.markdown(f"✓ {step}")
-    else:
-        err = st.session_state.get("_talk_error")
+                st.session_state["_summary"] = {
+                    "game_id": job["game_id"], "text": res.text, "model": res.model,
+                    "anchor": job["anchor"], "as_of": job["as_of"]}
+            del st.session_state["_summary_job"]
+            st.rerun()  # a full run: the button frees up, and polling stops
+        if job and job["game_id"] == game_id:
+            # What the agent is doing right now, and the lookups it has done.
+            p = job["progress"]
+            with st.status(f"🧠 {p.status}… ({time.time() - job['started']:.0f}s)",
+                           state="running", expanded=True):
+                for step in p.steps:
+                    st.markdown(f"✓ {step}")
+                st.caption("The summary shows up here when it's ready; you can keep watching meanwhile.")
+        err = st.session_state.get("_summary_error")
         if err and err["game_id"] == game_id:
             st.error(err["text"])
-        if _talk_base is not None:
-            talk = _talks[_talk_base]
-            with st.expander(f"🎙️ Conversation ({len(talk['lines'])} lines)", expanded=True,
-                             key="_exp_ai_booth"):
-                _booth_lines(talk["lines"])
-                note = f"As of {talk['as_of']} · {' & '.join(talk['models'])}"
-                if talk["anchor"] != cursor_anchor(timeline, cursor_idx):
-                    note += " · you've moved since: jump in or start a new conversation to catch them up"
+        summary = st.session_state.get("_summary")
+        # Show a summary only for this game and only up to the unlocked edge. Moving the
+        # clock inputs back lowers that edge and hides it until you get there again.
+        if summary and summary["game_id"] == game_id and summary["anchor"] <= cursor_anchor(timeline, cursor_max):
+            with st.expander("🧠 Summary", expanded=True, key="_exp_ai_summary"):
+                st.markdown(summary["text"])
+                note = f"As of {summary['as_of']} · {summary['model']}"
+                if summary["anchor"] != cursor_anchor(timeline, cursor_idx):
+                    note += " · you've moved since, press Update summary to catch it up"
                 st.caption(note)
-                _talk_download(talk, _talk_base)
-    earlier = [i for i in range(len(_talks)) if i != _talk_base and _visible_talk(i)]
-    if earlier:
-        with st.expander(f"Earlier conversations ({len(earlier)})", key="_exp_talks"):
-            for i in reversed(earlier):
-                st.markdown(f"**As of {_talks[i]['as_of']}**")
-                _booth_lines(_talks[i]["lines"])
-                _talk_download(_talks[i], i)
-                st.divider()
 
 
-_booth_result()
+    _summary_result()
 
-# Jump in: the viewer's line goes into the conversation shown (or starts one)
-# and both analysts answer it. Outside the fragment, as the buttons are.
-if _booth_ready:
-    with st.container(key="booth_say"):
-        st.chat_input(
-            f"Jump in: ask {' and '.join(game_summary.DEBATE_SPEAKERS)} something", key="_talk_say",
-            max_chars=game_summary.FAN_MAX_CHARS, disabled=_talk_job is not None,
-            on_submit=lambda gid=game_id: st.session_state.update(
-                _talk_reply=(gid, st.session_state.get("_talk_say") or "")))
-    _req = st.session_state.get("_talk_reply")
-    if _req and _req[1].strip():
-        _start_talk("reply", _req[1])
-        del st.session_state["_talk_reply"]
+    # ---------- The booth ----------
+    # Two AI analysts talk the game over, one per team (game_summary.discuss()),
+    # and the viewer can jump in from the chat box (game_summary.reply(): each
+    # analyst answers once). Same flow and spoiler gate as the summary, under
+    # `_talk_` keys: a callback records the request, the first run to get here
+    # starts the worker, and a polling fragment shows each line as it's written.
+    # `_talks[game_id]` keeps every conversation of the session, oldest first, each
+    # with the anchor it was written at; one is shown only while that anchor is
+    # within the unlocked edge. Each can be downloaded as Markdown, which is how
+    # a conversation outlives the session.
+    _TALKS_KEPT = 10
+    st.subheader("🎙️ The booth", anchor="booth")
+    _talk_job = st.session_state.get("_talk_job")
+    _talk_edge = cursor_anchor(timeline, cursor_max) if not revealed.empty else None
+    _talks = st.session_state.setdefault("_talks", {}).get(game_id, [])
+
+
+    def _visible_talk(i: int) -> bool:
+        return _talk_edge is not None and _talks[i]["anchor"] <= _talk_edge
+
+
+    # The talk a jump-in adds to: the latest one, if it's shown.
+    _talk_base = len(_talks) - 1 if _talks and _visible_talk(len(_talks) - 1) else None
+    # A request made on another game or while a job is out is dropped.
+    for _k in ("_talk_requested", "_talk_reply"):
+        _req = st.session_state.get(_k)
+        if _req is not None and (_req[0] != game_id or _talk_job is not None):
+            del st.session_state[_k]
+    _booth_ready = bool(_providers) and not revealed.empty
+    if not _providers:
+        st.caption("Add `MOONSHOT_API_KEY` (Kimi) or `ANTHROPIC_API_KEY` (Claude) to "
+                   "`.streamlit/secrets.toml` or the environment to have two AI analysts "
+                   "talk the game over.")
+    elif revealed.empty:
+        st.caption("No plays revealed yet.")
+    else:
+        _speakers = game_summary.DEBATE_SPEAKERS
+        st.button("They're talking…" if _talk_job is not None and _talk_job["game_id"] == game_id
+                  else ("New conversation" if _talk_base is not None else "Let them talk it over"),
+                  disabled=_talk_job is not None,
+                  on_click=lambda gid=game_id: st.session_state.update(_talk_requested=(gid,)),
+                  help=f"{_speakers[0]} covers {away}, {_speakers[1]} covers {home}. "
+                       "Only the plays you've unlocked are sent to the models. The conversation "
+                       "before is kept below.")
+
+
+    def _start_talk(kind: str, fan_text: str = "") -> None:
+        ctx, provs = _game_context(), list(_providers.values())
+        if kind == "reply":
+            base = _talks[_talk_base]["lines"] if _talk_base is not None else []
+            future, progress = game_summary.submit_reply(ctx, provs, base, fan_text)
+        else:
+            future, progress = game_summary.submit_discussion(ctx, provs)
+        st.session_state["_talk_job"] = {
+            "future": future, "progress": progress, "game_id": game_id, "started": time.time(),
+            "kind": kind, "base": _talk_base if kind == "reply" else None,
+            "anchor": cursor_anchor(timeline, cursor_idx),
+            "as_of": f"{game_summary.game_status(revealed)[0]}, play {cursor_idx + 1}",
+        }
+        st.session_state.pop("_talk_error", None)
+
+
+    if _booth_ready and st.session_state.get("_talk_requested"):
+        _start_talk("new")
+        del st.session_state["_talk_requested"]
         st.rerun()
-    st.session_state.pop("_talk_reply", None)
+
+
+    def _booth_lines(lines) -> None:
+        """The lines as chat bubbles: each analyst with the logo of the team
+        covered, the viewer's own lines as "You"."""
+        for ln in lines:
+            if ln.speaker == game_summary.FAN:
+                with st.chat_message("user", avatar="🗣️"):
+                    st.markdown(f"**You** · {ln.text}")
+                continue
+            logo = team_logos.get(ln.team) or None
+            with st.chat_message(ln.speaker, avatar=logo or ("🟠" if ln.team == away else "🔵")):
+                st.markdown(f"**{ln.speaker}** · {_names.get(ln.team, ln.team)}")
+                st.markdown(ln.text)
+
+
+    def _talk_download(talk: dict, n: int) -> None:
+        title = f"The booth: {_names.get(away, away)} at {_names.get(home, home)}, {season}"
+        st.download_button(
+            "💾 Save conversation", key=f"_talk_dl_{game_id}_{n}", on_click="ignore",
+            data=game_summary.discussion_markdown(talk["lines"], title, talk["as_of"], _names),
+            file_name=f"booth_{season}_{away}_at_{home}_{n + 1}.md", mime="text/markdown")
+
+
+    @st.fragment(run_every=_SUMMARY_POLL_SECS if "_talk_job" in st.session_state else None)
+    def _booth_result() -> None:
+        """The conversation, the one being written, or why it failed."""
+        job = st.session_state.get("_talk_job")
+        if job and job["future"].done():
+            try:
+                res = job["future"].result()
+            except Exception as e:
+                st.session_state["_talk_error"] = {
+                    "game_id": job["game_id"],
+                    "text": str(e) if isinstance(e, game_summary.SummaryError) else f"The booth failed: {e}"}
+            else:
+                talks = list(st.session_state["_talks"].get(job["game_id"], []))
+                models = {ln.model for ln in res.lines if ln.model}
+                if job["base"] is not None and job["base"] < len(talks):
+                    old = talks[job["base"]]
+                    later = job["anchor"] >= old["anchor"]
+                    talks[job["base"]] = {
+                        "lines": res.lines, "models": sorted(models | set(old["models"])),
+                        "anchor": job["anchor"] if later else old["anchor"],
+                        "as_of": job["as_of"] if later else old["as_of"]}
+                else:
+                    talks = (talks + [{"lines": res.lines, "models": sorted(models),
+                                       "anchor": job["anchor"], "as_of": job["as_of"]}])[-_TALKS_KEPT:]
+                st.session_state["_talks"] = {**st.session_state["_talks"], job["game_id"]: talks}
+            del st.session_state["_talk_job"]
+            st.rerun()
+        if job and job["game_id"] == game_id:
+            p = job["progress"]
+            # Lines written so far, behind the same gate as a finished talk.
+            if _talk_edge is not None and job["anchor"] <= _talk_edge and p.lines:
+                with st.expander(f"🎙️ Conversation ({len(p.lines)} lines)", expanded=True,
+                                 key="_exp_ai_booth"):
+                    _booth_lines(list(p.lines))
+            with st.status(f"🎙️ {p.status}… ({time.time() - job['started']:.0f}s)", state="running"):
+                for step in p.steps:
+                    st.markdown(f"✓ {step}")
+        else:
+            err = st.session_state.get("_talk_error")
+            if err and err["game_id"] == game_id:
+                st.error(err["text"])
+            if _talk_base is not None:
+                talk = _talks[_talk_base]
+                with st.expander(f"🎙️ Conversation ({len(talk['lines'])} lines)", expanded=True,
+                                 key="_exp_ai_booth"):
+                    _booth_lines(talk["lines"])
+                    note = f"As of {talk['as_of']} · {' & '.join(talk['models'])}"
+                    if talk["anchor"] != cursor_anchor(timeline, cursor_idx):
+                        note += " · you've moved since: jump in or start a new conversation to catch them up"
+                    st.caption(note)
+                    _talk_download(talk, _talk_base)
+        earlier = [i for i in range(len(_talks)) if i != _talk_base and _visible_talk(i)]
+        if earlier:
+            with st.expander(f"Earlier conversations ({len(earlier)})", key="_exp_talks"):
+                for i in reversed(earlier):
+                    st.markdown(f"**As of {_talks[i]['as_of']}**")
+                    _booth_lines(_talks[i]["lines"])
+                    _talk_download(_talks[i], i)
+                    st.divider()
+
+
+    _booth_result()
+
+    # Jump in: the viewer's line goes into the conversation shown (or starts one)
+    # and both analysts answer it. Outside the fragment, as the buttons are.
+    if _booth_ready:
+        with st.container(key="booth_say"):
+            st.chat_input(
+                f"Jump in: ask {' and '.join(game_summary.DEBATE_SPEAKERS)} something", key="_talk_say",
+                max_chars=game_summary.FAN_MAX_CHARS, disabled=_talk_job is not None,
+                on_submit=lambda gid=game_id: st.session_state.update(
+                    _talk_reply=(gid, st.session_state.get("_talk_say") or "")))
+        _req = st.session_state.get("_talk_reply")
+        if _req and _req[1].strip():
+            _start_talk("reply", _req[1])
+            del st.session_state["_talk_reply"]
+            st.rerun()
+        st.session_state.pop("_talk_reply", None)
