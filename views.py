@@ -1646,7 +1646,13 @@ def ticker_html(games: list[TickerGame]) -> str:
 #   without the wrapper). On a phone the scoreboard (scoreboard_html()) shows
 #   abbreviations, the time bar drops its quarter labels and the area
 #   switcher its icons, to keep the dock short.
+# On every screen, tables, the dock and st.metric numbers get tabular digits:
+# Inter's are proportional (a "1" is narrower than a "0"), so a column's
+# numbers didn't line up and the dock's clock moved sideways as it changed.
 _MOBILE_CSS = """<style>
+.st-key-dock, [data-testid="stTableStyledTable"], [data-testid="stMetricValue"] {
+  font-variant-numeric: tabular-nums;
+}
 [data-testid="stElementContainer"]:has(.secnav) { position: sticky; top: 3.75rem; z-index: 99; }
 [data-testid="stMain"] [id] { scroll-margin-top: 6.5rem; }
 @media (max-width: 640px) {
@@ -1681,8 +1687,7 @@ _MOBILE_CSS = """<style>
 .sb-ball { font-size: 0.75em; margin: 0 0.3em; }
 .sb-rec { font-size: 0.75rem; opacity: 0.7; white-space: nowrap; }
 .sb-mid { flex: 0 0 auto; text-align: center; }
-.sb-score { font-size: 1.9rem; font-weight: 700; line-height: 1.1; white-space: nowrap;
-            font-variant-numeric: tabular-nums; }
+.sb-score { font-size: 1.9rem; font-weight: 700; line-height: 1.1; white-space: nowrap; }
 .sb-dash { opacity: 0.45; margin: 0 0.25em; }
 .sb-status { font-size: 0.8rem; opacity: 0.75; white-space: nowrap; }
 @media (max-width: 640px) {

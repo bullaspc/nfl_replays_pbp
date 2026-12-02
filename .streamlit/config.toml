@@ -1,6 +1,13 @@
 # Follows the device's light/dark setting. The accent avoids red, which the
 # tables use for red-zone cells and Out badges. A 14px base fits about one
 # more stat column on a phone before a table scrolls sideways.
+# Spacing and headings are tighter than Streamlit's defaults (in brackets),
+# so more of a page fits on a screen: 0.75rem under the header (6rem from
+# the top, header included; a phone keeps views.mobile_css()'s 3.5rem from
+# the top), 2rem after the
+# last element (10rem), 0.5rem atop the sidebar, section headings
+# (st.subheader, h3) at 1.25rem (1.75rem), st.metric numbers at 1.5rem
+# (2.25rem). All six heading sizes are set, so h4-h6 stay below h3.
 # views._PAGE_BG reads the two backgroundColor values (the pinned Player
 # column paints the page background behind it).
 [theme]
@@ -8,6 +15,13 @@ font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;600&displa
 baseFontSize = 14
 baseRadius = "small"
 showWidgetBorder = true
+paddingTop = "0.75rem"
+paddingBottom = "2rem"
+headingFontSizes = ["2rem", "1.5rem", "1.25rem", "1.1rem", "1rem", "0.9rem"]
+metricValueFontSize = "1.5rem"
+
+[theme.sidebar]
+paddingTop = "0.5rem"
 
 [theme.light]
 primaryColor = "#14866d"
