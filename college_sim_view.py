@@ -9,6 +9,8 @@ doesn't make the season store rebuild.
 """
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
@@ -16,7 +18,9 @@ import streamlit as st
 
 import cfp_sim
 import leagues
+import replay_core as core
 import season_sim as sim
+import season_store
 from replay_core import SEASON_MIN_PLAYS, season_qualified
 from views import bracket_html, prob_text, section_nav, stat_table, style_seed_odds, style_sim_table
 
@@ -52,8 +56,16 @@ def _reg_weeks(sched: pd.DataFrame) -> list[int]:
 
 
 def _prior(season: int) -> pd.Series | None:
+    """`season`'s net EPA/play per FBS team: from `cfp_sim.PRIOR_FILE` once
+    tools/build_cfb_prior.py has written it, else computed."""
+    stored = cfp_sim.stored_prior(season)
+    return stored if stored is not None else prior_ratings(season)
+
+
+def prior_ratings(season: int) -> pd.Series | None:
     """`season`'s net EPA/play per FBS team (offense less what the defense
-    allowed, opponent-adjusted), the regular season with its title games."""
+    allowed, opponent-adjusted), the regular season with its title games.
+    Builds the whole season's tables: over 1.5 GB at peak for college."""
     sched = _schedule(season)
     if sched.empty:
         return None
@@ -68,6 +80,36 @@ def _prior(season: int) -> pd.Series | None:
     return t["offense"]["EPA/play"] - t["defense"]["EPA/play"]
 
 
+# The current season's store (leagues' "current_*" files), read here even when
+# it was built from an older data stamp than the app's: the workflow runs a few
+# times a day, sportsdataverse rebuilds more often, and the fallback builds the
+# whole season (1.6 GB at peak, which crashed Streamlit Community Cloud). The
+# schedule's finals stay current; the numbers lag a rebuild at most. Kept here,
+# outside leagues._CODE_FILES, so it doesn't change the store's code hash.
+@st.cache_data(ttl=300, show_spinner=False)
+def _store_manifest(season: int) -> dict | None:
+    data = leagues._store_get(season_store.asset_name(COLLEGE.name, season, season_store.current("manifest")))
+    try:
+        manifest = json.loads(data) if data else None
+    except ValueError:
+        return None
+    if manifest and manifest.get("code") == leagues._CODE_VERSION and manifest.get("reg_weeks"):
+        return manifest
+    return None
+
+
+@st.cache_data(max_entries=4, ttl=300, show_spinner=False)
+def _store_tables(season: int, manifest: dict, weeks: tuple[int, int]) -> dict | None:
+    """The regular season's opponent-adjusted tables over `weeks` from the
+    store, any data stamp (files mid-republish can be a rebuild newer), or None."""
+    name = season_store.lookup(manifest, weeks, "Regular season", core.NO_FILTER, None, True)
+    data = name and leagues._store_get(season_store.asset_name(COLLEGE.name, season, season_store.current(name)))
+    try:
+        return season_store.unpack_tables(data, leagues._CODE_VERSION) if data else None
+    except Exception:
+        return None
+
+
 @st.cache_data(max_entries=4, show_spinner=False, ttl=6 * 3600)
 def _run(season: int, stamp: str, as_of: int | None, results: str):
     """The college simulation for a season from a week (None: now), cached by
@@ -77,13 +119,19 @@ def _run(season: int, stamp: str, as_of: int | None, results: str):
     model = cfp_sim.load_model()
     sched = _schedule(season)
     ids = leagues.load_cfb_team_ids(season, stamp)
-    pbp = COLLEGE.season_pbp(season, stamp)
-    played = sorted(int(w) for w in pbp.loc[~pbp["postseason"], "week"].dropna().unique())
+    manifest = None if COLLEGE.season_final(season) else _store_manifest(season)
+    if manifest:
+        played = [int(w) for w in manifest["reg_weeks"]]
+    else:
+        pbp = COLLEGE.season_pbp(season, stamp)
+        played = sorted(int(w) for w in pbp.loc[~pbp["postseason"], "week"].dropna().unique())
     weeks = [w for w in played if as_of is None or w < as_of]
     off = def_ = None
     if weeks:
-        tables = leagues.season_tables(COLLEGE, season, stamp, (weeks[0], weeks[-1]), "Regular season",
-                                       "Opponent-adjusted")
+        tables = manifest and _store_tables(season, manifest, (weeks[0], weeks[-1]))
+        if not tables:
+            tables = leagues.season_tables(COLLEGE, season, stamp, (weeks[0], weeks[-1]), "Regular season",
+                                           "Opponent-adjusted")
         off = season_qualified(tables["offense"], SEASON_MIN_PLAYS)
         def_ = season_qualified(tables["defense"], SEASON_MIN_PLAYS)
     conf = _conferences(season)

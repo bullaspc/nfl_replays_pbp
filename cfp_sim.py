@@ -78,6 +78,22 @@ STAGES = ["Out", "First round", "Quarterfinal", "Semifinal", "Final", "Champion"
 _TITLE_GAME = re.compile(r"\bChampionship\b")
 
 
+# Each finished season's net EPA/play per FBS team (tools/build_cfb_prior.py):
+# the next season's prior, without building a whole college season's tables
+# (over 1.5 GB at peak, which crashed Streamlit Community Cloud).
+PRIOR_FILE = MODEL_FILE.parent / "cfb_prior.csv"
+
+
+def stored_prior(season: int, path: Path = PRIOR_FILE) -> pd.Series | None:
+    """`season`'s net EPA/play per team from `PRIOR_FILE`, or None."""
+    try:
+        df = pd.read_csv(path)
+    except (OSError, ValueError):
+        return None
+    df = df[df["season"] == season]
+    return pd.Series(df["net_epa"].to_numpy(), index=df["team"].to_numpy(), name="EPA/play") if len(df) else None
+
+
 def load_model(path: Path = MODEL_FILE) -> dict | None:
     """The fitted college model (tools/build_cfb_sim_model.py), or None."""
     try:
