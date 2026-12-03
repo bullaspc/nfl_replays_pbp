@@ -439,7 +439,8 @@ if not depth_chart.empty:
             "next healthy player at his spot (red ring, \"for …\" under the name); a yellow ring and (Q) "
             "mark a Questionable player. On each marker the player's jersey number; under his name "
             "his spot and his share of the team's offensive or defensive snaps this season (PFR's "
-            "snap counts; \"no snaps\" for one who hasn't played that side for the team). A schematic: where each spot lines up, not the teams' own "
+            "snap counts; \"no snaps\" for one who hasn't played that side for the team)): green 80%+ "
+            "(full-time), yellow 50–80%, orange under 50%. A schematic: where each spot lines up, not the teams' own "
             "alignments.")
 
 # ---------- Matchups ----------

@@ -175,6 +175,17 @@ def lineup(chart: pd.DataFrame, team: str, side: str, why: dict, front: str = "N
 _W, _H = 1000, 660
 _LOS_Y = 328
 _YD = 18.5  # px per yard down the field (the yard lines)
+_CHIP_FONT = 15
+# Snap share → its color on the chip: full-time, regular, part-time, none.
+_SHARE_COLORS = [(0.8, "#7CFC8A"), (0.5, "#FFE066"), (0.0, "#FFB066")]
+
+
+def _share_color(share: float) -> str:
+    if pd.isna(share):
+        return "#c8c8c8"
+    return next(c for t, c in _SHARE_COLORS if share >= t)
+
+
 _STATUS_RING = {"Out": "#d62839", "Doubtful": "#fd7e14", "Questionable": "#ffc107"}
 
 
@@ -209,19 +220,32 @@ def field_svg(offense: pd.DataFrame, defense: pd.DataFrame, off_color: str, def_
                        f"font-size='{17 if r.jersey else 13}' font-weight='700' "
                        f"text-anchor='middle'>{escape(str(mark))}</text>")
             share = f"{r.share:.0%}" if pd.notna(r.share) else "no snaps"
+            # The spot and snap share as one chip: the share colored by how
+            # much he plays, so starters and part-timers tell apart at a glance.
+            chip = (f"<tspan fill='#e8f5e9'>{escape(r.pos)}</tspan>"
+                    f"<tspan fill='{_share_color(r.share)}' font-weight='700' dx='6'>{share}</tspan>")
             lines = [(escape(r.player) + (" (Q)" if r.status else ""), 17, "#fff", 600),
-                     (f"{escape(r.pos)} · {share}", 13, "#d7ecd8", 400)]
+                     (chip, _CHIP_FONT, "#fff", 600, len(r.pos) + len(share) + 1)]
             if r.for_player:
-                lines.append((f"for {escape(r.for_player)} ({escape(r.for_why)})", 13, "#ffd0d5", 400))
+                lines.append((f"for {escape(r.for_player)} ({escape(r.for_why)})", 14, "#ffd0d5", 500))
             # Offense labels run down from the marker, the guards' a row lower
             # so linemen side by side don't overlap; the defense's run up to it.
             if below:
-                y0 = cy + 40 + (58 if r.pos in {"LG", "RG"} else 0)
-                ys = [y0 + 19 * j for j in range(len(lines))]
+                y0 = cy + 40 + (66 if r.pos in {"LG", "RG"} else 0)
+                ys = [y0 + 22 * j for j in range(len(lines))]
             else:
-                ys = [cy - 26 - 19 * (len(lines) - 1 - j) for j in range(len(lines))]
+                ys = [cy - 28 - 22 * (len(lines) - 1 - j) for j in range(len(lines))]
                 lines = [lines[-1]] + lines[:-1] if r.for_player else lines
-            for (text, size, fill, weight), ty in zip(lines, ys):
+            for line, ty in zip(lines, ys):
+                text, size, fill, weight = line[:4]
+                if len(line) == 5:  # the chip: a dark pill behind it
+                    w = line[4] * size * 0.62 + 14
+                    els.append(f"<rect x='{cx - w / 2:.0f}' y='{ty - size + 1:.0f}' width='{w:.0f}' "
+                               f"height='{size + 6}' rx='{(size + 6) / 2:.0f}' fill='#0b2a0e' "
+                               "fill-opacity='.82'/>")
+                    els.append(f"<text x='{cx:.0f}' y='{ty:.0f}' font-size='{size}' font-weight='{weight}' "
+                               f"text-anchor='middle'>{text}</text>")
+                    continue
                 els.append(f"<text x='{cx:.0f}' y='{ty:.0f}' fill='{fill}' font-size='{size}' "
                            f"font-weight='{weight}' text-anchor='middle' paint-order='stroke' "
                            f"stroke='#1b4d1e' stroke-width='4'>{text}</text>")
