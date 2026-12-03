@@ -33,17 +33,17 @@ OFFENSE_SPOTS = {
     ("LT", None): (300, 355), ("LG", None): (400, 355), ("C", None): (500, 355),
     ("RG", None): (600, 355), ("RT", None): (700, 355), ("TE", None): (795, 360),
     ("WR", 1): (55, 355), ("WR", 8): (180, 385), ("WR", 2): (945, 355),
-    ("QB", None): (500, 485), ("RB", None): (395, 485),
+    ("QB", None): (500, 545), ("RB", None): (395, 545),
 }
 DEFENSE_SPOTS = {
     # 4-3
     "LDE": (735, 300), "LDT": (565, 300), "RDT": (435, 300), "RDE": (265, 300),
-    "SLB": (700, 215), "MLB": (500, 205), "WLB": (330, 215),
+    "SLB": (700, 190), "MLB": (500, 180), "WLB": (330, 190),
     # 3-4
-    "NT": (500, 300), "LILB": (585, 210), "RILB": (415, 210),
+    "NT": (500, 300), "LILB": (585, 185), "RILB": (415, 185),
     # both
-    "NB": (180, 230), "LCB": (945, 245), "RCB": (55, 245),
-    "SS": (680, 105), "FS": (320, 95),
+    "NB": (180, 205), "LCB": (945, 240), "RCB": (55, 240),
+    "SS": (680, 90), "FS": (320, 80),
 }
 # In a 3-4 the outside linebackers are the edge, on the line, the ends inside them.
 _THREE_FOUR = {"LDE": (625, 300), "RDE": (375, 300), "SLB": (780, 300), "WLB": (220, 300)}
@@ -62,6 +62,18 @@ def _read_depth_chart(season: int, stamp: str) -> pd.DataFrame:
         return pd.DataFrame(columns=CHART_COLS)
     latest = dc[dc["dt"] == dc.groupby("team")["dt"].transform("max")]
     return latest[CHART_COLS].reset_index(drop=True)
+
+
+@st.cache_data(ttl=86400)
+def _read_jerseys() -> pd.Series:
+    p = _nflverse_read(lambda: nflreadpy.load_players().select(["gsis_id", "jersey_number"]).to_pandas())
+    p = p.dropna()
+    return pd.Series(p["jersey_number"].astype(int).astype(str).to_numpy(), index=p["gsis_id"].to_numpy())
+
+
+def load_jerseys() -> pd.Series:
+    """gsis id → current jersey number, from nflverse's players file (a day's cache)."""
+    return _side_load(_read_jerseys, empty=lambda: pd.Series(dtype=object))
 
 
 def load_depth_chart(season: int) -> pd.DataFrame:
@@ -96,10 +108,13 @@ def short_name(name: str) -> str:
     return f"{parts[0][0]}.{' '.join(parts[1:])}"
 
 
-def lineup(chart: pd.DataFrame, team: str, side: str, why: dict, front: str = "Nickel") -> pd.DataFrame:
+def lineup(chart: pd.DataFrame, team: str, side: str, why: dict, front: str = "Nickel",
+           jerseys: pd.Series | None = None, snaps: pd.DataFrame | None = None) -> pd.DataFrame:
     """`team`'s 11 on `side` ("offense"/"defense"): one row per spot with
-    pos, x, y, player, status (Questionable or "") and, where the starter
-    can't play, `for_player` and `for_why`. Each spot takes its first healthy
+    pos, x, y, player, jersey ("" if unknown), share (his share of the
+    team's snaps on that side this season, `replay_core.team_snaps()` output
+    `snaps`; NaN if he has none), status (Questionable or "") and, where the
+    starter can't play, `for_player` and `for_why`. Each spot takes its first healthy
     player not already in another spot, starters placed first."""
     c = chart[chart["team"] == team]
     if side == "offense":
@@ -136,6 +151,10 @@ def lineup(chart: pd.DataFrame, team: str, side: str, why: dict, front: str = "N
         if sub is not None:
             used.add(sub["gsis_id"])
         rows[k] = (sub, top)
+    jerseys = jerseys if jerseys is not None else pd.Series(dtype=object)
+    share_col = "Off %" if side == "offense" else "Def %"
+    shares = (snaps[share_col] if snaps is not None and share_col in snaps.columns
+              else pd.Series(dtype=float))
     out = []
     for k, (x, y) in spots.items():
         if k not in rows:
@@ -144,6 +163,8 @@ def lineup(chart: pd.DataFrame, team: str, side: str, why: dict, front: str = "N
         out.append({
             "pos": k[0] if isinstance(k, tuple) else k, "x": x, "y": y,
             "player": short_name(p["player_name"]) if p is not None else "—",
+            "jersey": jerseys.get(p["gsis_id"], "") if p is not None else "",
+            "share": shares.get(p["gsis_id"], float("nan")) if p is not None else float("nan"),
             "status": "Questionable" if p is not None and why.get(p["gsis_id"]) == "Questionable" else "",
             "for_player": short_name(starter["player_name"]) if starter is not None else "",
             "for_why": why.get(starter["gsis_id"], "") if starter is not None else ""})
@@ -151,7 +172,7 @@ def lineup(chart: pd.DataFrame, team: str, side: str, why: dict, front: str = "N
 
 
 # The drawing: the offense's backfield at the bottom, the defense above.
-_W, _H = 1000, 600
+_W, _H = 1000, 660
 _LOS_Y = 328
 _YD = 18.5  # px per yard down the field (the yard lines)
 _STATUS_RING = {"Out": "#d62839", "Doubtful": "#fd7e14", "Questionable": "#ffc107"}
@@ -182,18 +203,28 @@ def field_svg(offense: pd.DataFrame, defense: pd.DataFrame, off_color: str, def_
             shape = (f"<circle cx='{cx:.0f}' cy='{cy:.0f}' r='19' fill='{color}' {stroke}/>" if below else
                      f"<rect x='{cx - 18:.0f}' y='{cy - 18:.0f}' width='36' height='36' rx='5' fill='{color}' {stroke}/>")
             els.append(shape)
-            els.append(f"<text x='{cx:.0f}' y='{cy + 5:.0f}' fill='#fff' font-size='14' font-weight='700' "
-                       f"text-anchor='middle'>{escape(r.pos)}</text>")
-            # Linemen side by side alternate label rows, so their names don't overlap.
-            low = r.pos in {"LG", "RG"}
-            ty = cy + 40 + (40 if low else 0) if below else cy - 28 - (20 if r.for_player else 0)
-            label = escape(r.player) + (" (Q)" if r.status else "")
-            els.append(f"<text x='{cx:.0f}' y='{ty:.0f}' fill='#fff' font-size='17' font-weight='600' "
-                       f"text-anchor='middle' paint-order='stroke' stroke='#1b4d1e' stroke-width='4'>{label}</text>")
+            # The jersey number on the marker; the position where there's none.
+            mark = r.jersey or r.pos
+            els.append(f"<text x='{cx:.0f}' y='{cy + 6:.0f}' fill='#fff' "
+                       f"font-size='{17 if r.jersey else 13}' font-weight='700' "
+                       f"text-anchor='middle'>{escape(str(mark))}</text>")
+            share = f"{r.share:.0%}" if pd.notna(r.share) else "no snaps"
+            lines = [(escape(r.player) + (" (Q)" if r.status else ""), 17, "#fff", 600),
+                     (f"{escape(r.pos)} · {share}", 13, "#d7ecd8", 400)]
             if r.for_player:
-                els.append(f"<text x='{cx:.0f}' y='{ty + 20:.0f}' fill='#ffd0d5' font-size='14' "
-                           f"text-anchor='middle' paint-order='stroke' stroke='#1b4d1e' stroke-width='4'>"
-                           f"for {escape(r.for_player)} ({escape(r.for_why)})</text>")
+                lines.append((f"for {escape(r.for_player)} ({escape(r.for_why)})", 13, "#ffd0d5", 400))
+            # Offense labels run down from the marker, the guards' a row lower
+            # so linemen side by side don't overlap; the defense's run up to it.
+            if below:
+                y0 = cy + 40 + (58 if r.pos in {"LG", "RG"} else 0)
+                ys = [y0 + 19 * j for j in range(len(lines))]
+            else:
+                ys = [cy - 26 - 19 * (len(lines) - 1 - j) for j in range(len(lines))]
+                lines = [lines[-1]] + lines[:-1] if r.for_player else lines
+            for (text, size, fill, weight), ty in zip(lines, ys):
+                els.append(f"<text x='{cx:.0f}' y='{ty:.0f}' fill='{fill}' font-size='{size}' "
+                           f"font-weight='{weight}' text-anchor='middle' paint-order='stroke' "
+                           f"stroke='#1b4d1e' stroke-width='4'>{text}</text>")
     return (f"<div style='overflow-x:auto'><svg viewBox='0 0 {_W} {_H}' "
             f"style='width:100%;min-width:620px;height:auto;border-radius:6px' "
             f"xmlns='http://www.w3.org/2000/svg' font-family='sans-serif' role='img' "

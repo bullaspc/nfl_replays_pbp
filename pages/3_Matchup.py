@@ -417,11 +417,13 @@ if not depth_chart.empty:
         f_front = st.segmented_control("Defense", formation.FRONTS, default="Nickel",
                                        required=True, key="_mu_form_front")
     f_def = home if f_off == away else away
+    f_jerseys = formation.load_jerseys()
     f_o = formation.lineup(depth_chart, f_off, "offense",
-                           formation.unavailable(avail.injuries, avail.roster, f_off, game_week))
+                           formation.unavailable(avail.injuries, avail.roster, f_off, game_week),
+                           jerseys=f_jerseys, snaps=team_snaps(avail.snaps, f_off))
     f_d = formation.lineup(depth_chart, f_def, "defense",
                            formation.unavailable(avail.injuries, avail.roster, f_def, game_week),
-                           f_front)
+                           f_front, jerseys=f_jerseys, snaps=team_snaps(avail.snaps, f_def))
     if f_o.empty or f_d.empty:
         st.caption("No depth chart for one of the teams yet.")
     else:
@@ -435,7 +437,9 @@ if not depth_chart.empty:
                if f_front == "Nickel" else "no nickel back") + "). A starter **Out** or **Doubtful** on "
             f"the week {game_week} report, or off the roster (reserve lists, releases), is replaced by the "
             "next healthy player at his spot (red ring, \"for …\" under the name); a yellow ring and (Q) "
-            "mark a Questionable player. A schematic: where each spot lines up, not the teams' own "
+            "mark a Questionable player. On each marker the player's jersey number; under his name "
+            "his spot and his share of the team's offensive or defensive snaps this season (PFR's "
+            "snap counts; \"no snaps\" for one who hasn't played that side for the team). A schematic: where each spot lines up, not the teams' own "
             "alignments.")
 
 # ---------- Matchups ----------
