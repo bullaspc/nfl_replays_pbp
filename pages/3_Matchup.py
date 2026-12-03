@@ -18,6 +18,7 @@ import streamlit as st
 
 import fresh  # reload modules a hot update left stale, before importing from them
 fresh.reload_stale()
+import formation
 import game_summary
 import leagues
 from rosters import load_roster, roster_groups, roster_table
@@ -263,7 +264,11 @@ st.caption(f"Season numbers: {sel_note} · places among the {n_teams} teams with
 # timer of its own, but any widget change reruns it while the model writes.
 # One row of links to the sections, sticky under Streamlit's header: the
 # page runs about a dozen phone screens.
-section_nav([("Preview", "preview"), ("Availability", "availability"), ("Matchups", "matchups")]
+# Each team's latest depth chart (NFL 2025 on), for the Formation section.
+depth_chart = formation.load_depth_chart(season) if avail.source else pd.DataFrame()
+section_nav([("Preview", "preview"), ("Availability", "availability")]
+            + ([("Formation", "formation")] if not depth_chart.empty else [])
+            + [("Matchups", "matchups")]
             + ([("Charting", "charting")] if charting else [])
             + [("Head to head", "head-to-head"), ("Downs", "downs"), ("Players", "key-players")])
 st.subheader("🧠 Matchup preview", anchor="preview")
@@ -398,6 +403,40 @@ else:
         "reserve lists, releases and trades (players on injured reserve aren't on the report); "
         f"the table lists what the report doesn't show, {LINEUP_SHOWN:.1f}+ players' worth. "
         f"From {avail.source}; reports as of {avail.as_of or 'the latest build'}.")
+
+# ---------- Formation ----------
+# Each offense against the other's defense, from the depth charts with the
+# players the week's report or roster rules out replaced by their backups.
+if not depth_chart.empty:
+    st.subheader("Formation", anchor="formation")
+    c1, c2 = st.columns([3, 2])
+    with c1:
+        f_off = st.segmented_control("Offense", (away, home), format_func=lambda t: f"{nm(t)} offense",
+                                     default=away, required=True, key="_mu_form_off")
+    with c2:
+        f_front = st.segmented_control("Defense", formation.FRONTS, default="Nickel",
+                                       required=True, key="_mu_form_front")
+    f_def = home if f_off == away else away
+    f_o = formation.lineup(depth_chart, f_off, "offense",
+                           formation.unavailable(avail.injuries, avail.roster, f_off, game_week))
+    f_d = formation.lineup(depth_chart, f_def, "defense",
+                           formation.unavailable(avail.injuries, avail.roster, f_def, game_week),
+                           f_front)
+    if f_o.empty or f_d.empty:
+        st.caption("No depth chart for one of the teams yet.")
+    else:
+        st.markdown(formation.field_svg(f_o, f_d, tints[f_off], tints[f_def], nm(f_off), nm(f_def)),
+                    unsafe_allow_html=True)
+        st.caption(
+            f"Each team's latest ESPN depth chart (via nflverse): the offense in 11 personnel "
+            f"(3 WR, 1 TE, 1 RB) in shotgun, the defense's {f_d['front'].iloc[0].removeprefix('Base ').removesuffix(' D')} "
+            f"front in {f_front.lower()} ("
+            + ("the nickel back in for a linebacker or the nose tackle"
+               if f_front == "Nickel" else "no nickel back") + "). A starter **Out** or **Doubtful** on "
+            f"the week {game_week} report, or off the roster (reserve lists, releases), is replaced by the "
+            "next healthy player at his spot (red ring, \"for …\" under the name); a yellow ring and (Q) "
+            "mark a Questionable player. A schematic: where each spot lines up, not the teams' own "
+            "alignments.")
 
 # ---------- Matchups ----------
 st.subheader("Matchups", anchor="matchups")
