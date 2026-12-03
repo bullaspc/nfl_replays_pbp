@@ -5,9 +5,12 @@ starter who is Out or Doubtful on the game week's injury report, or off the
 roster (`replay_core.AVAILABLE_ROSTER`), gives his spot to the next healthy
 player at it; a Questionable one keeps it, ringed.
 
-The offense is the chart's 11 personnel (3 WR, 1 TE, 1 RB; the FB left out),
-lined up in shotgun; the defense its base 4-3 or 3-4 front, in nickel by
-default (the NB in for the SLB, or for the NT in a 3-4). Outside
+The offense lines up in shotgun in a personnel package (`PACKAGES`: 11, 12,
+13, 21, 22, 10), the extra TEs, backs and receivers the chart's next ones;
+the defense in its chart's 4-3 or 3-4 front with 4, 5 or 6 DBs (`FRONTS`:
+Base, Nickel, Dime; a dime back is the first healthy backup CB or NB). The
+pickers put each team's most used first, by last season's participation data
+(`load_personnel()`). Outside
 `leagues._CODE_FILES` like rosters.py, so changing it doesn't rebuild the
 season store.
 """
@@ -22,32 +25,57 @@ from leagues import _nflverse_read, _side_load, nflverse_stamp
 from replay_core import AVAILABLE_ROSTER, LIKELY_OUT, ROSTER_WHY
 
 CHART_COLS = ["team", "gsis_id", "player_name", "pos_grp", "pos_abb", "pos_slot", "pos_rank"]
-FRONTS = ["Nickel", "Base"]
 
 # Where each spot lines up, in the drawing's pixels (`_W` × `_H`, the line of
 # scrimmage at `_LOS_Y`): a schematic, wider than scale so names fit, seen from
-# behind the offense. A defense's "left" is its own, the offense's right. WR
-# spots are keyed by the chart's pos_slot: 1 split left, 8 the slot (inside
-# him, off the line), 2 split right: a 2x2 set.
-OFFENSE_SPOTS = {
-    ("LT", None): (300, 355), ("LG", None): (400, 355), ("C", None): (500, 355),
-    ("RG", None): (600, 355), ("RT", None): (700, 355), ("TE", None): (795, 360),
-    ("WR", 1): (55, 355), ("WR", 8): (180, 385), ("WR", 2): (945, 355),
-    ("QB", None): (500, 545), ("RB", None): (395, 545),
+# behind the offense, always in shotgun. A spot is (label, pool, k, x, y,
+# low): its player is the k-th of the pool's depth list (`_pools()`): a TE2 is
+# the TE list's second, a fourth receiver the fourth WR overall. `low` drops
+# its labels a row, for neighbours on the line. A defense's "left" is its own,
+# the offense's right.
+_OL = [("LT", "LT", 0, 300, 355, False), ("LG", "LG", 0, 400, 355, True),
+       ("C", "C", 0, 500, 355, False), ("RG", "RG", 0, 600, 355, True),
+       ("RT", "RT", 0, 700, 355, False), ("QB", "QB", 0, 500, 545, False)]
+_TE, _TE2 = ("TE", "TE", 0, 795, 360, False), ("TE", "TE", 1, 205, 360, True)
+_X, _Z, _SLOT = ("WR", "WR1", 0, 55, 355, False), ("WR", "WR2", 0, 945, 355, False), ("WR", "WR8", 0, 180, 385, False)
+_RB, _RB_R, _FB = ("RB", "RB", 0, 395, 545, False), ("RB", "RB", 0, 605, 545, False), ("FB", "FB", 0, 395, 545, False)
+# Personnel by its usual name: running backs (FB included), then tight ends;
+# the rest are receivers.
+PACKAGES = {
+    "11": _OL + [_RB, _TE, _X, _SLOT, _Z],
+    "12": _OL + [_RB, _TE, _TE2, _X, _Z],
+    "13": _OL + [_RB, _TE, _TE2, ("TE", "TE", 2, 875, 410, False), _X],
+    "21": _OL + [_FB, _RB_R, _TE, _X, _Z],
+    "22": _OL + [_FB, _RB_R, _TE, _TE2, _X],
+    "10": _OL + [_RB, _X, _SLOT, _Z, ("WR", "WR", 3, 820, 385, False)],
 }
-DEFENSE_SPOTS = {
-    # 4-3
-    "LDE": (735, 300), "LDT": (565, 300), "RDT": (435, 300), "RDE": (265, 300),
-    "SLB": (700, 190), "MLB": (500, 180), "WLB": (330, 190),
-    # 3-4
-    "NT": (500, 300), "LILB": (585, 185), "RILB": (415, 185),
-    # both
-    "NB": (180, 205), "LCB": (945, 240), "RCB": (55, 240),
-    "SS": (680, 90), "FS": (320, 80),
+PACKAGE_NOTES = {"11": "1 RB, 1 TE, 3 WR", "12": "1 RB, 2 TE, 2 WR", "13": "1 RB, 3 TE, 1 WR",
+                 "21": "2 RB, 1 TE, 2 WR", "22": "2 RB, 2 TE, 1 WR", "10": "1 RB, 0 TE, 4 WR"}
+FRONTS = ["Base", "Nickel", "Dime"]  # 4, 5 and 6 defensive backs
+_DB = [("LCB", "LCB", 0, 945, 240, False), ("RCB", "RCB", 0, 55, 240, False),
+       ("SS", "SS", 0, 680, 90, False), ("FS", "FS", 0, 320, 80, False)]
+_NB, _DIME = ("NB", "NB", 0, 180, 205, False), ("DB", "DIME", 0, 820, 215, False)
+_FOUR3 = [("LDE", "LDE", 0, 735, 300, False), ("LDT", "LDT", 0, 565, 300, False),
+          ("RDT", "RDT", 0, 435, 300, False), ("RDE", "RDE", 0, 265, 300, False)]
+_THREE4 = [("LDE", "LDE", 0, 625, 300, False), ("RDE", "RDE", 0, 375, 300, False),
+           ("SLB", "SLB", 0, 780, 300, False), ("WLB", "WLB", 0, 220, 300, False)]
+_NT = ("NT", "NT", 0, 500, 300, False)
+DEFENSES = {
+    "Base 4-3 D": {
+        "Base": _FOUR3 + [("SLB", "SLB", 0, 700, 190, False), ("MLB", "MLB", 0, 500, 180, False),
+                          ("WLB", "WLB", 0, 330, 190, False)] + _DB,
+        "Nickel": _FOUR3 + [("MLB", "MLB", 0, 585, 185, False), ("WLB", "WLB", 0, 415, 185, False), _NB] + _DB,
+        "Dime": _FOUR3 + [("MLB", "MLB", 0, 500, 180, False), _NB, _DIME] + _DB,
+    },
+    "Base 3-4 D": {
+        "Base": _THREE4 + [_NT, ("LILB", "LILB", 0, 585, 185, False), ("RILB", "RILB", 0, 415, 185, False)] + _DB,
+        "Nickel": _THREE4 + [("LILB", "LILB", 0, 585, 185, False), ("RILB", "RILB", 0, 415, 185, False), _NB] + _DB,
+        "Dime": _THREE4 + [("LILB", "LILB", 0, 500, 180, False), _NB, _DIME] + _DB,
+    },
 }
-# In a 3-4 the outside linebackers are the edge, on the line, the ends inside them.
-_THREE_FOUR = {"LDE": (625, 300), "RDE": (375, 300), "SLB": (780, 300), "WLB": (220, 300)}
-NICKEL_OUT = {"Base 4-3 D": "SLB", "Base 3-4 D": "NT"}
+FRONT_NOTES = {"Base": "4 DBs", "Nickel": "5 DBs: the nickel back for a linebacker (a 3-4's nose tackle)",
+               "Dime": "6 DBs: the nickel back and a dime back, the first healthy backup CB or NB, "
+                       "for two front players"}
 
 
 @st.cache_data(max_entries=2)
@@ -108,67 +136,138 @@ def short_name(name: str) -> str:
     return f"{parts[0][0]}.{' '.join(parts[1:])}"
 
 
-def lineup(chart: pd.DataFrame, team: str, side: str, why: dict, front: str = "Nickel",
+_EXTRA_POOLS = {"FB", "DIME", "WR"}
+
+
+def _pools(c: pd.DataFrame, side: str) -> dict[str, pd.DataFrame]:
+    """Each pool's depth list (best first) from one team's chart rows."""
+    c = c.sort_values("pos_rank")
+    pools = {k: g for k, g in c.groupby("pos_abb", sort=False)}
+    if side == "offense":
+        wr = c[c["pos_abb"] == "WR"]
+        pools.update({f"WR{int(sl)}": g for sl, g in wr.groupby("pos_slot", sort=False)})
+        if "RB" in pools:  # the fullbacks, then the backup running backs
+            pools["FB"] = pd.concat([pools.get("FB", c.iloc[:0]), pools["RB"].iloc[1:]])
+    else:
+        backups = c[c["pos_abb"].isin(["NB", "LCB", "RCB"]) & (c["pos_rank"] > 1)]
+        pools["DIME"] = backups.assign(_nb=backups["pos_abb"] != "NB").sort_values(["pos_rank", "_nb"])
+    return pools
+
+
+def lineup(chart: pd.DataFrame, team: str, side: str, why: dict, package: str = "11",
            jerseys: pd.Series | None = None, snaps: pd.DataFrame | None = None) -> pd.DataFrame:
-    """`team`'s 11 on `side` ("offense"/"defense"): one row per spot with
-    pos, x, y, player, jersey ("" if unknown), share (his share of the
-    team's snaps on that side this season, `replay_core.team_snaps()` output
-    `snaps`; NaN if he has none), status (Questionable or "") and, where the
-    starter can't play, `for_player` and `for_why`. Each spot takes its first healthy
-    player not already in another spot, starters placed first."""
+    """`team`'s 11 on `side` ("offense"/"defense") in `package` (a `PACKAGES`
+    key, or for a defense a `FRONTS` name): one row per spot with pos, x, y,
+    low, player, jersey ("" if unknown), share (his share of the team's snaps
+    on that side this season, `replay_core.team_snaps()` output `snaps`; NaN if
+    he has none), status (Questionable or "") and, where the player the chart
+    puts there can't play, `for_player` and `for_why`; `front` is the
+    defense's chart ("Base 4-3 D"). Each spot takes its chart player if he's
+    healthy and not in another spot, else the first healthy player of its pool
+    left."""
     c = chart[chart["team"] == team]
     if side == "offense":
         c = c[c["pos_grp"].str.contains("WR", na=False)]
-        spots = OFFENSE_SPOTS
-        key = lambda r: (r["pos_abb"], int(r["pos_slot"]) if r["pos_abb"] == "WR" else None)
-        grp = None
+        grp, spots = None, PACKAGES[package]
     else:
         c = c[c["pos_grp"].str.endswith(" D", na=False)]
         grp = c["pos_grp"].iloc[0] if not c.empty else None
-        spots = {**DEFENSE_SPOTS, **(_THREE_FOUR if grp == "Base 3-4 D" else {})}
-        if front == "Nickel":
-            spots = {k: v for k, v in spots.items() if k != NICKEL_OUT.get(grp)}
-        else:
-            spots = {k: v for k, v in spots.items() if k != "NB"}
-        key = lambda r: r["pos_abb"]
+        spots = DEFENSES.get(grp, DEFENSES["Base 4-3 D"])[package]
     if c.empty:
         return pd.DataFrame()
-    c = c.assign(_key=[key(r) for _, r in c.iterrows()]).sort_values("pos_rank")
-    depth = {k: g for k, g in c.groupby("_key", sort=False) if k in spots}
-    used, rows = set(), {}
-    # Healthy starters first, so a backup listed at two spots goes where he's needed.
-    for k, g in depth.items():
-        top = g.iloc[0]
-        if why.get(top["gsis_id"]) in (None, "Questionable") and top["gsis_id"] not in used:
-            used.add(top["gsis_id"])
-            rows[k] = (top, None)
-    for k, g in depth.items():
-        if k in rows:
-            continue
-        top = g.iloc[0]
-        sub = next((r for _, r in g.iloc[1:].iterrows()
-                    if why.get(r["gsis_id"]) in (None, "Questionable") and r["gsis_id"] not in used), None)
-        if sub is not None:
-            used.add(sub["gsis_id"])
-        rows[k] = (sub, top)
+    pools = _pools(c, side)
+    ok = lambda r: why.get(r["gsis_id"]) in (None, "Questionable")
+    nominal = [pools[pool].iloc[k] if pool in pools and k < len(pools[pool]) else None
+               for _, pool, k, *_ in spots]
+    used, players = set(), [None] * len(spots)
+    # Healthy chart starters first, then the extra spots (a TE2, a fullback, a
+    # dime back), so a backup listed at two spots goes where he's needed.
+    extra = lambda i: spots[i][2] > 0 or spots[i][1] in _EXTRA_POOLS
+    for i in sorted(range(len(spots)), key=extra):
+        n = nominal[i]
+        if n is not None and ok(n) and n["gsis_id"] not in used:
+            used.add(n["gsis_id"])
+            players[i] = n
+    for i in sorted(range(len(spots)), key=extra):
+        pool = spots[i][1]
+        if players[i] is None and pool in pools:
+            players[i] = next((r for _, r in pools[pool].iterrows() if ok(r) and r["gsis_id"] not in used), None)
+            if players[i] is not None:
+                used.add(players[i]["gsis_id"])
     jerseys = jerseys if jerseys is not None else pd.Series(dtype=object)
     share_col = "Off %" if side == "offense" else "Def %"
     shares = (snaps[share_col] if snaps is not None and share_col in snaps.columns
               else pd.Series(dtype=float))
     out = []
-    for k, (x, y) in spots.items():
-        if k not in rows:
-            continue
-        p, starter = rows[k]
+    for (label, _, _, x, y, low), p, n in zip(spots, players, nominal):
+        replaced = n is not None and not ok(n)
         out.append({
-            "pos": k[0] if isinstance(k, tuple) else k, "x": x, "y": y,
+            "pos": label, "x": x, "y": y, "low": low,
             "player": short_name(p["player_name"]) if p is not None else "—",
             "jersey": jerseys.get(p["gsis_id"], "") if p is not None else "",
             "share": shares.get(p["gsis_id"], float("nan")) if p is not None else float("nan"),
             "status": "Questionable" if p is not None and why.get(p["gsis_id"]) == "Questionable" else "",
-            "for_player": short_name(starter["player_name"]) if starter is not None else "",
-            "for_why": why.get(starter["gsis_id"], "") if starter is not None else ""})
+            "for_player": short_name(n["player_name"]) if replaced else "",
+            "for_why": why.get(n["gsis_id"], "") if replaced else ""})
     return pd.DataFrame(out).assign(front=grp)
+
+
+# Last season's personnel, from nflverse's participation data (FTN's charting,
+# released after a season ends): each team's share of offensive snaps in each
+# package, and of defensive snaps with 4, 5 and 6+ defensive backs.
+_DB_POS = ("CB", "FS", "SS", "S", "DB")
+
+
+def _count(personnel: str, positions) -> int:
+    n = 0
+    for part in str(personnel).split(","):
+        num, _, pos = part.strip().partition(" ")
+        if pos in positions and num.isdigit():
+            n += int(num)
+    return n
+
+
+@st.cache_data(max_entries=2)
+def _read_personnel(season: int, stamp: str) -> tuple[int, pd.DataFrame, pd.DataFrame]:
+    p, used = None, None
+    for s in (season, season - 1):  # this season's comes out after it ends
+        try:
+            p = _nflverse_read(lambda: nflreadpy.load_participation([s]).select(
+                ["nflverse_game_id", "possession_team", "offense_personnel", "defense_personnel"]).to_pandas())
+            used = s
+            break
+        except Exception:
+            continue
+    if p is None:
+        raise RuntimeError(f"no participation data for {season} or {season - 1}")
+    p = p.dropna(subset=["offense_personnel", "defense_personnel"])
+    p = p[p["offense_personnel"].str.contains("QB") & ~p["offense_personnel"].str.contains(r"\b(?:K|P|LS)\b")]
+    rb = p["offense_personnel"].map(lambda x: _count(x, ("RB", "FB", "HB")))
+    te = p["offense_personnel"].map(lambda x: _count(x, ("TE",)))
+    off = pd.crosstab(p["possession_team"], rb.astype(str) + te.astype(str), normalize="index")
+    teams = p["nflverse_game_id"].str.split("_")
+    defteam = [h if a == t else a for (_, _, a, h), t in zip(teams, p["possession_team"])]
+    dbs = p["defense_personnel"].map(lambda x: _count(x, _DB_POS)).clip(4, 6)
+    front = dbs.map({4: "Base", 5: "Nickel", 6: "Dime"})
+    def_ = pd.crosstab(pd.Series(defteam, index=p.index, name="team"), front, normalize="index")
+    return used, off, def_
+
+
+def load_personnel(season: int) -> tuple[int | None, pd.DataFrame, pd.DataFrame]:
+    """(the season it's from, offense shares team × package, defense shares
+    team × `FRONTS`); this season's once published, else last season's."""
+    return _side_load(_read_personnel, season, nflverse_stamp("pbp_participation"),
+                      empty=lambda: (None, pd.DataFrame(), pd.DataFrame()))
+
+
+def ordered_options(options, shares: pd.DataFrame, team: str) -> tuple[list, dict]:
+    """`options` most used first by `team` (by `shares`, else as given), and
+    each one's share (NaN where unknown)."""
+    row = shares.loc[team] if not shares.empty and team in shares.index else pd.Series(dtype=float)
+    share = {o: float(row.get(o, float("nan"))) for o in options}
+    if row.empty:
+        return list(options), share
+    return sorted(options, key=lambda o: -(share[o] if share[o] == share[o] else -1)), share
 
 
 # The drawing: the offense's backfield at the bottom, the defense above.
@@ -231,7 +330,7 @@ def field_svg(offense: pd.DataFrame, defense: pd.DataFrame, off_color: str, def_
             # Offense labels run down from the marker, the guards' a row lower
             # so linemen side by side don't overlap; the defense's run up to it.
             if below:
-                y0 = cy + 40 + (66 if r.pos in {"LG", "RG"} else 0)
+                y0 = cy + 40 + (66 if r.low else 0)
                 ys = [y0 + 22 * j for j in range(len(lines))]
             else:
                 ys = [cy - 28 - 22 * (len(lines) - 1 - j) for j in range(len(lines))]
