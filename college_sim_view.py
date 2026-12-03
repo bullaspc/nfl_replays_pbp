@@ -57,7 +57,7 @@ def _reg_weeks(sched: pd.DataFrame) -> list[int]:
 
 def _prior(season: int) -> pd.Series | None:
     """`season`'s net EPA/play per FBS team: from `cfp_sim.PRIOR_FILE` once
-    tools/build_cfb_prior.py has written it, else computed."""
+    tools/build_cfb_sim_inputs.py has written it, else computed."""
     stored = cfp_sim.stored_prior(season)
     return stored if stored is not None else prior_ratings(season)
 
@@ -119,8 +119,12 @@ def _run(season: int, stamp: str, as_of: int | None, results: str):
     model = cfp_sim.load_model()
     sched = _schedule(season)
     ids = leagues.load_cfb_team_ids(season, stamp)
-    manifest = None if COLLEGE.season_final(season) else _store_manifest(season)
-    if manifest:
+    final = COLLEGE.season_final(season)
+    stored = cfp_sim.stored_tables(season) if final else None  # tools/build_cfb_sim_inputs.py
+    manifest = None if final else _store_manifest(season)
+    if stored is not None:
+        played = sorted(int(w) for w in stored["through"].unique())
+    elif manifest:
         played = [int(w) for w in manifest["reg_weeks"]]
     else:
         pbp = COLLEGE.season_pbp(season, stamp)
@@ -128,12 +132,15 @@ def _run(season: int, stamp: str, as_of: int | None, results: str):
     weeks = [w for w in played if as_of is None or w < as_of]
     off = def_ = None
     if weeks:
-        tables = manifest and _store_tables(season, manifest, (weeks[0], weeks[-1]))
-        if not tables:
-            tables = leagues.season_tables(COLLEGE, season, stamp, (weeks[0], weeks[-1]), "Regular season",
-                                           "Opponent-adjusted")
-        off = season_qualified(tables["offense"], SEASON_MIN_PLAYS)
-        def_ = season_qualified(tables["defense"], SEASON_MIN_PLAYS)
+        pair = cfp_sim.tables_through(stored, weeks[-1], model) if stored is not None else None
+        if pair is None:
+            tables = manifest and _store_tables(season, manifest, (weeks[0], weeks[-1]))
+            if not tables:
+                tables = leagues.season_tables(COLLEGE, season, stamp, (weeks[0], weeks[-1]), "Regular season",
+                                               "Opponent-adjusted")
+            pair = tables["offense"], tables["defense"]
+        off = season_qualified(pair[0], SEASON_MIN_PLAYS)
+        def_ = season_qualified(pair[1], SEASON_MIN_PLAYS)
     conf = _conferences(season)
     # Bowl slots: the season's once announced, else last season's; teams up from FCS go last.
     slots = cfp_sim.bowl_slots(sched, _schedule(season - 1))

@@ -78,7 +78,7 @@ STAGES = ["Out", "First round", "Quarterfinal", "Semifinal", "Final", "Champion"
 _TITLE_GAME = re.compile(r"\bChampionship\b")
 
 
-# Each finished season's net EPA/play per FBS team (tools/build_cfb_prior.py):
+# Each finished season's net EPA/play per FBS team (tools/build_cfb_sim_inputs.py):
 # the next season's prior, without building a whole college season's tables
 # (over 1.5 GB at peak, which crashed Streamlit Community Cloud).
 PRIOR_FILE = MODEL_FILE.parent / "cfb_prior.csv"
@@ -92,6 +92,34 @@ def stored_prior(season: int, path: Path = PRIOR_FILE) -> pd.Series | None:
         return None
     df = df[df["season"] == season]
     return pd.Series(df["net_epa"].to_numpy(), index=df["team"].to_numpy(), name="EPA/play") if len(df) else None
+
+
+# A finished season's opponent-adjusted team tables through each week (the
+# columns the model reads, Games and Plays), offense and defense allowed, for
+# the simulation from any week without building the season (1.6 GB at peak).
+TABLES_FILE = MODEL_FILE.parent / "cfb_sim_tables.csv"
+TABLE_COLS = ["Games", "Plays"]  # with the model's feature stats
+
+
+def stored_tables(season: int, path: Path = TABLES_FILE) -> pd.DataFrame | None:
+    """`season`'s rows of `TABLES_FILE` (through, side, team, stats), or None."""
+    try:
+        df = pd.read_csv(path)
+    except (OSError, ValueError):
+        return None
+    df = df[df["season"] == season]
+    return df if len(df) else None
+
+
+def tables_through(stored: pd.DataFrame, through: int, model: dict) -> tuple[pd.DataFrame, pd.DataFrame] | None:
+    """(offense, defense) through week `through`, as `leagues.season_tables`
+    gives them, or None if the file lacks that week or a stat the model reads."""
+    need = TABLE_COLS + [spec["stat"] for spec in model["features"].values()]
+    rows = stored[stored["through"] == through]
+    if rows.empty or not set(need) <= set(rows.columns):
+        return None
+    side = {s: rows[rows["side"] == s].set_index("team")[need].rename_axis(None) for s in ("offense", "defense")}
+    return side["offense"], side["defense"]
 
 
 def load_model(path: Path = MODEL_FILE) -> dict | None:
