@@ -409,51 +409,8 @@ else:
 # players the week's report or roster rules out replaced by their backups.
 if not depth_chart.empty:
     st.subheader("Formation", anchor="formation")
-    f_off = st.segmented_control("Offense", (away, home), format_func=lambda t: f"{nm(t)} offense",
-                                 default=away, required=True, key="_mu_form_off")
-    f_def = home if f_off == away else away
-    # Packages and fronts each team used most first, with last season's shares.
-    f_season, f_off_use, f_def_use = formation.load_personnel(season)
-    f_pkgs, f_pkg_share = formation.ordered_options(formation.PACKAGES, f_off_use, f_off)
-    f_fronts, f_front_share = formation.ordered_options(formation.FRONTS, f_def_use, f_def)
-    _pct = lambda x: f" · {x:.0%}" if x == x else ""
-    c1, c2 = st.columns([3, 2])
-    with c1:
-        f_pkg = st.segmented_control(
-            f"{nm(f_off)} personnel", f_pkgs, format_func=lambda k: k + _pct(f_pkg_share[k]),
-            default=f_pkgs[0], required=True, key=f"_mu_form_pkg_{f_off}")
-    with c2:
-        f_front = st.segmented_control(
-            f"{nm(f_def)} defense", f_fronts, format_func=lambda k: k + _pct(f_front_share[k]),
-            default=f_fronts[0], required=True, key=f"_mu_form_front_{f_def}")
-    f_jerseys = formation.load_jerseys()
-    f_o = formation.lineup(depth_chart, f_off, "offense",
-                           formation.unavailable(avail.injuries, avail.roster, f_off, game_week),
-                           f_pkg, jerseys=f_jerseys, snaps=team_snaps(avail.snaps, f_off))
-    f_d = formation.lineup(depth_chart, f_def, "defense",
-                           formation.unavailable(avail.injuries, avail.roster, f_def, game_week),
-                           f_front, jerseys=f_jerseys, snaps=team_snaps(avail.snaps, f_def))
-    if f_o.empty or f_d.empty:
-        st.caption("No depth chart for one of the teams yet.")
-    else:
-        st.markdown(formation.field_svg(f_o, f_d, tints[f_off], tints[f_def], nm(f_off), nm(f_def)),
-                    unsafe_allow_html=True)
-        st.caption(
-            f"Each team's latest ESPN depth chart (via nflverse), in shotgun: **{f_pkg} personnel** "
-            f"({formation.PACKAGE_NOTES[f_pkg]}; extra tight ends, backs and receivers are the chart's "
-            f"next ones, a fullback or else the backup running back) against the "
-            f"{f_d['front'].iloc[0].removeprefix('Base ').removesuffix(' D')} front in **{f_front.lower()}** "
-            f"({formation.FRONT_NOTES[f_front]}). "
-            + (f"The pickers put each team's most used first, with its share of snaps in {f_season} "
-               "(nflverse's participation data, FTN's charting, published after a season ends). "
-               if f_season else "")
-            + f"A starter **Out** or **Doubtful** on the week {game_week} report, or off the roster "
-            "(reserve lists, releases), is replaced by the next healthy player at his spot (red ring, "
-            "\"for …\" under the name); a yellow ring and (Q) mark a Questionable player. On each marker "
-            "the player's jersey number; under his name his spot and his share of the team's offensive "
-            "or defensive snaps this season (PFR's snap counts; \"no snaps\" for one who hasn't played "
-            "that side for the team): green 80%+ (full-time), yellow 50–80%, orange under 50%. A "
-            "schematic: where each spot lines up, not the teams' own alignments.")
+    formation.section(depth_chart, avail, away, home, game_week, nm, tints,
+                      formation.load_personnel(season), "_mu_form")
 
 # ---------- Matchups ----------
 st.subheader("Matchups", anchor="matchups")

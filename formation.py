@@ -22,7 +22,7 @@ import pandas as pd
 import streamlit as st
 
 from leagues import _nflverse_read, _side_load, nflverse_stamp
-from replay_core import AVAILABLE_ROSTER, LIKELY_OUT, ROSTER_WHY
+from replay_core import AVAILABLE_ROSTER, LIKELY_OUT, ROSTER_WHY, team_snaps
 
 CHART_COLS = ["team", "gsis_id", "player_name", "pos_grp", "pos_abb", "pos_slot", "pos_rank"]
 
@@ -78,12 +78,14 @@ FRONT_NOTES = {"Base": "4 DBs", "Nickel": "5 DBs: the nickel back for a lineback
                        "for two front players"}
 
 
-@st.cache_data(max_entries=2)
-def _read_depth_chart(season: int, stamp: str) -> pd.DataFrame:
+@st.cache_data(max_entries=8)
+def _read_depth_chart(season: int, stamp: str, before: str | None = None) -> pd.DataFrame:
     def read():
         dc = nflreadpy.load_depth_charts([season])
         if not set(CHART_COLS + ["dt"]) <= set(dc.columns):
             return pd.DataFrame(columns=CHART_COLS)  # the weekly charts before 2025
+        if before:  # ISO strings: "2025-09-07T…" sorts after "2025-09-07"
+            dc = dc.filter(dc["dt"] < before)
         return dc.select(CHART_COLS + ["dt"]).to_pandas()
     dc = _nflverse_read(read)
     if dc.empty:
@@ -104,10 +106,12 @@ def load_jerseys() -> pd.Series:
     return _side_load(_read_jerseys, empty=lambda: pd.Series(dtype=object))
 
 
-def load_depth_chart(season: int) -> pd.DataFrame:
+def load_depth_chart(season: int, before: str | None = None) -> pd.DataFrame:
     """Each team's latest depth chart, every player at every spot
-    (`CHART_COLS`); empty before 2025 or while it can't be read."""
-    return _side_load(_read_depth_chart, season, nflverse_stamp("depth_charts"),
+    (`CHART_COLS`), or its last one dated before `before` (an ISO date: the
+    replay's game day, so nothing from the game or after it shows); empty
+    before 2025 or while it can't be read."""
+    return _side_load(_read_depth_chart, season, nflverse_stamp("depth_charts"), before,
                       empty=lambda: pd.DataFrame(columns=CHART_COLS))
 
 
@@ -227,10 +231,11 @@ def _count(personnel: str, positions) -> int:
     return n
 
 
-@st.cache_data(max_entries=2)
-def _read_personnel(season: int, stamp: str) -> tuple[int, pd.DataFrame, pd.DataFrame]:
+@st.cache_data(max_entries=4)
+def _read_personnel(season: int, stamp: str, earlier: bool = False) -> tuple[int, pd.DataFrame, pd.DataFrame]:
     p, used = None, None
-    for s in (season, season - 1):  # this season's comes out after it ends
+    # This season's comes out after it ends; `earlier`: never this season's.
+    for s in ((season - 1,) if earlier else (season, season - 1)):
         try:
             p = _nflverse_read(lambda: nflreadpy.load_participation([s]).select(
                 ["nflverse_game_id", "possession_team", "offense_personnel", "defense_personnel"]).to_pandas())
@@ -253,10 +258,12 @@ def _read_personnel(season: int, stamp: str) -> tuple[int, pd.DataFrame, pd.Data
     return used, off, def_
 
 
-def load_personnel(season: int) -> tuple[int | None, pd.DataFrame, pd.DataFrame]:
+def load_personnel(season: int, earlier: bool = False) -> tuple[int | None, pd.DataFrame, pd.DataFrame]:
     """(the season it's from, offense shares team × package, defense shares
-    team × `FRONTS`); this season's once published, else last season's."""
-    return _side_load(_read_personnel, season, nflverse_stamp("pbp_participation"),
+    team × `FRONTS`); this season's once published, else last season's
+    (always last season's with `earlier`: the replay, which mustn't use the
+    games after the one watched)."""
+    return _side_load(_read_personnel, season, nflverse_stamp("pbp_participation"), earlier,
                       empty=lambda: (None, pd.DataFrame(), pd.DataFrame()))
 
 
@@ -353,3 +360,59 @@ def field_svg(offense: pd.DataFrame, defense: pd.DataFrame, off_color: str, def_
             f"xmlns='http://www.w3.org/2000/svg' font-family='sans-serif' role='img' "
             f"aria-label='{escape(off_name)} offense against {escape(def_name)} defense'>"
             + "".join(els) + "</svg></div>")
+
+
+def section(chart: pd.DataFrame, avail, away: str, home: str, week: int, name, tints: dict,
+            personnel: tuple, key: str, snap_games: dict | None = None,
+            chart_note: str = "latest", snaps_note: str = "this season", **widget) -> None:
+    """The Formation section: an offense picker (`away`'s first), its
+    personnel and the other team's front (each team's most used first, with
+    `personnel`'s shares), and the field. `avail` is the league's
+    `Availability`, `week` the report week, `name` team → display name,
+    `tints` team → color, `key` the widgets' key prefix, `snap_games` team →
+    the game ids its snap shares cover (every game if None); `chart_note` /
+    `snaps_note` say which chart and which games in the caption. `widget`
+    goes to each picker (the replay passes persist_state="page")."""
+    off = st.segmented_control("Offense", (away, home), format_func=lambda t: f"{name(t)} offense",
+                               default=away, required=True, key=f"{key}_off", **widget)
+    def_ = home if off == away else away
+    used, off_use, def_use = personnel
+    pkgs, pkg_share = ordered_options(PACKAGES, off_use, off)
+    fronts, front_share = ordered_options(FRONTS, def_use, def_)
+    pct = lambda x: f" · {x:.0%}" if x == x else ""
+    c1, c2 = st.columns([3, 2])
+    with c1:
+        pkg = st.segmented_control(f"{name(off)} personnel", pkgs,
+                                   format_func=lambda k: k + pct(pkg_share[k]),
+                                   default=pkgs[0], required=True, key=f"{key}_pkg_{off}", **widget)
+    with c2:
+        front = st.segmented_control(f"{name(def_)} defense", fronts,
+                                     format_func=lambda k: k + pct(front_share[k]),
+                                     default=fronts[0], required=True, key=f"{key}_front_{def_}",
+                                     **widget)
+    jerseys = load_jerseys()
+    games = snap_games or {}
+    o = lineup(chart, off, "offense", unavailable(avail.injuries, avail.roster, off, week), pkg,
+               jerseys=jerseys, snaps=team_snaps(avail.snaps, off, games.get(off)))
+    d = lineup(chart, def_, "defense", unavailable(avail.injuries, avail.roster, def_, week), front,
+               jerseys=jerseys, snaps=team_snaps(avail.snaps, def_, games.get(def_)))
+    if o.empty or d.empty:
+        st.caption("No depth chart for one of the teams yet.")
+        return
+    st.markdown(field_svg(o, d, tints[off], tints[def_], name(off), name(def_)), unsafe_allow_html=True)
+    st.caption(
+        f"Each team's {chart_note} ESPN depth chart (via nflverse), in shotgun: **{pkg} personnel** "
+        f"({PACKAGE_NOTES[pkg]}; extra tight ends, backs and receivers are the chart's next ones, a "
+        f"fullback or else the backup running back) against the "
+        f"{d['front'].iloc[0].removeprefix('Base ').removesuffix(' D')} front in **{front.lower()}** "
+        f"({FRONT_NOTES[front]}). "
+        + (f"The pickers put each team's most used first, with its share of snaps in {used} "
+           "(nflverse's participation data, FTN's charting, published after a season ends). "
+           if used else "")
+        + f"A starter **Out** or **Doubtful** on the week {week} report, or off the roster "
+        "(reserve lists, releases), is replaced by the next healthy player at his spot (red ring, "
+        "\"for …\" under the name); a yellow ring and (Q) mark a Questionable player. On each marker "
+        "the player's jersey number (today's); under his name his spot and his share of the team's "
+        f"offensive or defensive snaps {snaps_note} (PFR's snap counts; \"no snaps\" for one who "
+        "hadn't played that side for the team): green 80%+ (full-time), yellow 50–80%, orange under "
+        "50%. A schematic: where each spot lines up, not the teams' own alignments.")

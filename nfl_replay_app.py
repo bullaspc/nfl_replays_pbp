@@ -28,6 +28,7 @@ from streamlit_autorefresh import st_autorefresh
 import fresh  # reload modules a hot update left stale, before importing from them
 fresh.reload_stale()
 import game_summary
+import formation
 import leagues
 import records
 import replay_core as core
@@ -1595,6 +1596,26 @@ elif _area == "Players":
                "Punt EPA: expected points his tries or punts added · Avg / Net: gross and net yards "
                "per punt (net takes off the return and 20 a touchback) · In20: punts that left the "
                "receiver inside his 20 · TB: touchbacks.")
+    # Each offense against the other's defense as they stood going into the
+    # game (NFL 2025 on): the last depth chart dated before game day, the
+    # week's injury report, snap shares from the teams' earlier games and last
+    # season's personnel usage, so nothing from this game or after it shows.
+    _avail = league.availability(season)
+    _gameday = game_row.get("gameday")
+    if _avail.source and isinstance(_gameday, str) and pd.notna(game_row.get("week")):
+        _chart = formation.load_depth_chart(season, before=_gameday)
+        if not _chart.empty:
+            with st.expander("🏈 Formation", expanded=False, key="_exp_formation"):
+                _wk = str(game_id)[:7]  # "2025_05": season and week, sorts by week
+                _snap_ids = {t: [g for g in _avail.snaps.loc[_avail.snaps["team"] == t, "game_id"].unique()
+                                 if str(g)[:7] < _wk] if not _avail.snaps.empty else []
+                             for t in (away, home)}
+                formation.section(_chart, _avail, away, home, int(game_row["week"]),
+                                  lambda t: _names.get(t, t), dict(zip((away, home), MATCHUP_TINTS)),
+                                  formation.load_personnel(season, earlier=True), "_form",
+                                  snap_games=_snap_ids, chart_note="last pre-game",
+                                  snaps_note="in its games before this one",
+                                  persist_state="page")
 
 # ---------- AI ----------
 # On request: a spoiler-free preview of the game, a summary of what's been
