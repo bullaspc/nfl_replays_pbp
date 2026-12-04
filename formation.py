@@ -95,15 +95,27 @@ def _read_depth_chart(season: int, stamp: str, before: str | None = None) -> pd.
 
 
 @st.cache_data(ttl=86400)
-def _read_jerseys() -> pd.Series:
-    p = _nflverse_read(lambda: nflreadpy.load_players().select(["gsis_id", "jersey_number"]).to_pandas())
-    p = p.dropna()
-    return pd.Series(p["jersey_number"].astype(int).astype(str).to_numpy(), index=p["gsis_id"].to_numpy())
+def _read_players() -> pd.DataFrame:
+    return _nflverse_read(lambda: nflreadpy.load_players().select(
+        ["gsis_id", "jersey_number", "rookie_season"]).to_pandas()).dropna(subset=["gsis_id"])
+
+
+def _players() -> pd.DataFrame:
+    return _side_load(_read_players, empty=lambda: pd.DataFrame(
+        columns=["gsis_id", "jersey_number", "rookie_season"]))
 
 
 def load_jerseys() -> pd.Series:
     """gsis id → current jersey number, from nflverse's players file (a day's cache)."""
-    return _side_load(_read_jerseys, empty=lambda: pd.Series(dtype=object))
+    p = _players().dropna(subset=["jersey_number"])
+    return pd.Series(p["jersey_number"].astype(int).astype(str).to_numpy(), index=p["gsis_id"].to_numpy())
+
+
+def load_rookies(season: int) -> set:
+    """gsis ids of the players whose first NFL season is `season` (nflverse's
+    `rookie_season`)."""
+    p = _players()
+    return set(p.loc[p["rookie_season"] == season, "gsis_id"])
 
 
 def load_depth_chart(season: int, before: str | None = None) -> pd.DataFrame:
@@ -159,7 +171,8 @@ def _pools(c: pd.DataFrame, side: str) -> dict[str, pd.DataFrame]:
 
 
 def lineup(chart: pd.DataFrame, team: str, side: str, why: dict, package: str = "11",
-           jerseys: pd.Series | None = None, snaps: pd.DataFrame | None = None) -> pd.DataFrame:
+           jerseys: pd.Series | None = None, snaps: pd.DataFrame | None = None,
+           rookies: set | None = None) -> pd.DataFrame:
     """`team`'s 11 on `side` ("offense"/"defense") in `package` (a `PACKAGES`
     key, or for a defense a `FRONTS` name): one row per spot with pos, x, y,
     low, player, jersey ("" if unknown), share (his share of the team's snaps
@@ -209,6 +222,7 @@ def lineup(chart: pd.DataFrame, team: str, side: str, why: dict, package: str = 
             "pos": label, "x": x, "y": y, "low": low,
             "player": short_name(p["player_name"]) if p is not None else "—",
             "jersey": jerseys.get(p["gsis_id"], "") if p is not None else "",
+            "rookie": p is not None and p["gsis_id"] in (rookies or ()),
             "share": shares.get(p["gsis_id"], float("nan")) if p is not None else float("nan"),
             "status": "Questionable" if p is not None and why.get(p["gsis_id"]) == "Questionable" else "",
             "for_player": short_name(n["player_name"]) if replaced else "",
@@ -325,6 +339,12 @@ def field_svg(offense: pd.DataFrame, defense: pd.DataFrame, off_color: str, def_
             els.append(f"<text x='{cx:.0f}' y='{cy + 6:.0f}' fill='#fff' "
                        f"font-size='{17 if r.jersey else 13}' font-weight='700' "
                        f"text-anchor='middle'>{escape(str(mark))}</text>")
+            if getattr(r, "rookie", False):  # a gold "R" badge on the corner away from the labels
+                bx, by = cx + 17, (cy - 17 if below else cy + 17)
+                els.append(f"<circle cx='{bx:.0f}' cy='{by:.0f}' r='10' fill='#f5c518' "
+                           "stroke='#1b4d1e' stroke-width='2'/>")
+                els.append(f"<text x='{bx:.0f}' y='{by + 5:.0f}' fill='#1b1b1b' font-size='13' "
+                           "font-weight='800' text-anchor='middle'>R</text>")
             share = f"{r.share:.0%}" if pd.notna(r.share) else "no snaps"
             # The spot and snap share as one chip: the share colored by how
             # much he plays, so starters and part-timers tell apart at a glance.
@@ -362,7 +382,7 @@ def field_svg(offense: pd.DataFrame, defense: pd.DataFrame, off_color: str, def_
             + "".join(els) + "</svg></div>")
 
 
-def section(chart: pd.DataFrame, avail, away: str, home: str, week: int, name, tints: dict,
+def section(chart: pd.DataFrame, avail, season: int, away: str, home: str, week: int, name, tints: dict,
             personnel: tuple, key: str, snap_games: dict | None = None,
             chart_note: str = "latest", snaps_note: str = "this season", **widget) -> None:
     """The Formation section: an offense picker (`away`'s first), its
@@ -390,12 +410,12 @@ def section(chart: pd.DataFrame, avail, away: str, home: str, week: int, name, t
                                      format_func=lambda k: k + pct(front_share[k]),
                                      default=fronts[0], required=True, key=f"{key}_front_{def_}",
                                      **widget)
-    jerseys = load_jerseys()
+    jerseys, rookies = load_jerseys(), load_rookies(season)
     games = snap_games or {}
     o = lineup(chart, off, "offense", unavailable(avail.injuries, avail.roster, off, week), pkg,
-               jerseys=jerseys, snaps=team_snaps(avail.snaps, off, games.get(off)))
+               jerseys=jerseys, snaps=team_snaps(avail.snaps, off, games.get(off)), rookies=rookies)
     d = lineup(chart, def_, "defense", unavailable(avail.injuries, avail.roster, def_, week), front,
-               jerseys=jerseys, snaps=team_snaps(avail.snaps, def_, games.get(def_)))
+               jerseys=jerseys, snaps=team_snaps(avail.snaps, def_, games.get(def_)), rookies=rookies)
     if o.empty or d.empty:
         st.caption("No depth chart for one of the teams yet.")
         return
@@ -412,7 +432,7 @@ def section(chart: pd.DataFrame, avail, away: str, home: str, week: int, name, t
         + f"A starter **Out** or **Doubtful** on the week {week} report, or off the roster "
         "(reserve lists, releases), is replaced by the next healthy player at his spot (red ring, "
         "\"for …\" under the name); a yellow ring and (Q) mark a Questionable player. On each marker "
-        "the player's jersey number (today's); under his name his spot and his share of the team's "
+        "the player's jersey number (today's), with a gold **R** for a rookie; under his name his spot and his share of the team's "
         f"offensive or defensive snaps {snaps_note} (PFR's snap counts; \"no snaps\" for one who "
         "hadn't played that side for the team): green 80%+ (full-time), yellow 50–80%, orange under "
         "50%. A schematic: where each spot lines up, not the teams' own alignments.")

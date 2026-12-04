@@ -1610,7 +1610,7 @@ elif _area == "Players":
                 _snap_ids = {t: [g for g in _avail.snaps.loc[_avail.snaps["team"] == t, "game_id"].unique()
                                  if str(g)[:7] < _wk] if not _avail.snaps.empty else []
                              for t in (away, home)}
-                formation.section(_chart, _avail, away, home, int(game_row["week"]),
+                formation.section(_chart, _avail, season, away, home, int(game_row["week"]),
                                   lambda t: _names.get(t, t), dict(zip((away, home), MATCHUP_TINTS)),
                                   formation.load_personnel(season, earlier=True), "_form",
                                   snap_games=_snap_ids, chart_note="last pre-game",

@@ -409,7 +409,7 @@ else:
 # players the week's report or roster rules out replaced by their backups.
 if not depth_chart.empty:
     st.subheader("Formation", anchor="formation")
-    formation.section(depth_chart, avail, away, home, game_week, nm, tints,
+    formation.section(depth_chart, avail, season, away, home, game_week, nm, tints,
                       formation.load_personnel(season), "_mu_form")
 
 # ---------- Matchups ----------
