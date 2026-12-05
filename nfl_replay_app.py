@@ -459,9 +459,14 @@ st.session_state["_cursor_anchor"] = (cursor_anchor(timeline, cursor_idx),
 # The sections, grouped by what they answer, one area at a time: the dock's
 # switcher picks it and only that area is built. Players isn't offered with
 # Hide player leaders. A new session starts in the URL's area.
-AREAS = {"Game": ":material/scoreboard:", "Plays": ":material/format_list_bulleted:",
-         "Flow": ":material/show_chart:", "Teams": ":material/groups:",
-         "Players": ":material/person:", "AI": ":material/auto_awesome:"}
+# Each area's key (the code's and the URL's area=) → its icon and the name the
+# switcher shows, which says what's inside.
+AREAS = {"Game": (":material/scoreboard:", "Overview"),
+         "Plays": (":material/format_list_bulleted:", "Plays"),
+         "Flow": (":material/show_chart:", "Charts"),
+         "Teams": (":material/groups:", "Team stats"),
+         "Players": (":material/person:", "Player stats"),
+         "AI": (":material/auto_awesome:", "AI")}
 _areas = [a for a in AREAS if not (a == "Players" and hide_leaders)]
 if st.session_state.get("_area") not in _areas:
     st.session_state["_area"] = _url.get("area") if _url.get("area") in _areas else _areas[0]
@@ -589,8 +594,9 @@ _drive_open = (source == "live" and live_state != "post" and not follow_live
 # The scoreboard, the time bar, the step buttons and the area switcher, in one
 # block that sticks under Streamlit's header while the page scrolls
 # (views._MOBILE_CSS), so moving through the game is a tap away from anywhere
-# on the page. On a phone its two columns stack: the score and the time bar,
-# then the buttons (icons alone) and the areas.
+# on the page. Where it's narrow (a phone, a window under about 1000px with
+# the sidebar open) its two columns stack: the score and the time bar, then
+# the buttons (icons alone) and the areas (each icon above its name).
 # The next snap, estimated from the last revealed play only (next_snap(), never
 # the row after it): who has the ball next in the scoreboard, and Game
 # management's estimates.
@@ -638,7 +644,7 @@ with st.container(key="dock"):
                       disabled=cursor_idx >= cursor_max):
             _move_cursor(cursor_max)
         st.segmented_control("Area", _areas, key="_area", required=True,
-                             format_func=lambda a: f"{AREAS[a]} {a}",
+                             format_func=lambda a: " ".join(AREAS[a]),
                              label_visibility="collapsed", width="stretch")
 
 # max_value is the spoiler gate: the slider physically cannot reach a play you

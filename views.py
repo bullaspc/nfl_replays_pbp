@@ -1504,27 +1504,47 @@ def logo_img(team: str, logos: dict[str, str]) -> str:
     return f"<img src='{url}' alt='{team}' style='height:clamp(36px,9vw,64px);width:auto'>" if url else ""
 
 
+# Name lengths past which the scoreboard needs more room before it shows
+# full names (_MOBILE_CSS): 7 letters (most NFL nicknames), 10 (the longest
+# NFL one, "Commanders"), 18 (longer: FIU and FCS schools such as
+# "Southeast Missouri State").
+SB_WIDE_NAME, SB_LONG_NAME, SB_XLONG_NAME = 7, 10, 18
+
+
 def scoreboard_html(away: str, home: str, away_score: int, home_score: int,
                     names: dict[str, str], logos: dict[str, str], records: dict[str, str],
                     record_tip: str, status: str, ball: str | None = None) -> str:
     """The replay dock's scoreboard: each team's logo, name and record around
     the score, the period and clock (or Final) under the score, and 🏈 by the
-    team with the ball next. One flex row, the score centered; on a phone the
-    names give way to abbreviations (`_MOBILE_CSS`), so it stays one line.
+    team with the ball next. One flex row, the score centered. It goes by its
+    own width (`_MOBILE_CSS`): where the names don't fit (a phone, a laptop
+    with the sidebar open), abbreviations and smaller logos, so it stays one
+    line and no logo is pushed out; longer names switch sooner (`sb-wide`,
+    `sb-long`, `sb-xlong`: `SB_WIDE_NAME`, `SB_LONG_NAME`, `SB_XLONG_NAME`).
+    Where even that is tight, a college record drops its conference part
+    (`sb-conf`). Word joiners keep the 🏈 on its name's line.
     `records`: team → its record line (records.record_line())."""
     def side(team: str, is_home: bool) -> str:
-        ball_html = "<span class='sb-ball' title='Has the ball next'>🏈</span>" if team == ball else ""
+        ball_html = ("<span class='sb-ball' title='Has the ball next'>\u2060🏈\u2060</span>"
+                     if team == ball else "")
         name = (f"<span class='sb-full'>{escape(names.get(team, team))}</span>"
                 f"<span class='sb-abbr'>{escape(team)}</span>")
         name = f"<div class='sb-name'>{ball_html + name if is_home else name + ball_html}</div>"
-        rec = (f"<div class='sb-rec' title='{escape(record_tip, quote=True)}'>{escape(records[team])}</div>"
-               if team in records else "")
+        rec = ""
+        if team in records:
+            overall, comma, conf = records[team].partition(", ")
+            conf_html = f"<span class='sb-conf'>, {escape(conf)}</span>" if comma else ""
+            rec = (f"<div class='sb-rec' title='{escape(record_tip, quote=True)}'>"
+                   f"{escape(overall)}{conf_html}</div>")
         url = logos.get(team)
         img = f"<img class='sb-logo' src='{escape(url, quote=True)}' alt='{escape(team)}'>" if url else ""
         text = f"<div class='sb-team'>{name}{rec}</div>"
         return (f"<div class='sb-side sb-{'home' if is_home else 'away'}'>"
                 f"{text + img if is_home else img + text}</div>")
-    return (f"<div class='sb'>{side(away, False)}<div class='sb-mid'>"
+    longest = max(len(names.get(t, t)) for t in (away, home))
+    size = (" sb-xlong" if longest > SB_XLONG_NAME else " sb-long" if longest > SB_LONG_NAME
+            else " sb-wide" if longest > SB_WIDE_NAME else "")
+    return (f"<div class='sb{size}'>{side(away, False)}<div class='sb-mid'>"
             f"<div class='sb-score'>{away_score}<span class='sb-dash'>–</span>{home_score}</div>"
             f"<div class='sb-status'>{escape(status)}</div></div>{side(home, True)}</div>")
 
@@ -1643,9 +1663,20 @@ def ticker_html(games: list[TickerGame]) -> str:
 #   are always at hand. The keyed block sits in a layout wrapper exactly as
 #   tall as itself, which a sticky child couldn't move in, so the wrapper is
 #   what sticks (or the block itself, should a Streamlit version render it
-#   without the wrapper). On a phone the scoreboard (scoreboard_html()) shows
-#   abbreviations, the time bar drops its quarter labels and the area
-#   switcher its icons, to keep the dock short.
+#   without the wrapper). Its parts go by their own width (named container
+#   queries), not the screen's, since the sidebar takes a laptop's width too:
+#   under 600px the dock's two columns stack, as Streamlit stacks columns on
+#   a phone, and the time bar drops its quarter labels; the scoreboard
+#   (scoreboard_html()) shows abbreviations and smaller logos where its
+#   teams' full names don't fit: under 410px, 475px with a name of 8-10
+#   letters (sb-wide), 585px with 11-18 (sb-long), 670px with a longer one
+#   (sb-xlong), the widths every NFL nickname and every FBS and FCS school
+#   were measured to need, with a margin for other platforms' fonts; under
+#   300px (a two-column dock just past stacking) a smaller logo, score and
+#   gaps still and no conference record, so no logo is pushed out and every
+#   abbreviation keeps the ball on its line; the area switcher (_area) puts
+#   each icon above its name under 640px, so all six areas fit one row down
+#   to a 360px phone.
 # On every screen, tables, the dock and st.metric numbers get tabular digits:
 # Inter's are proportional (a "1" is narrower than a "0"), so a column's
 # numbers didn't line up and the dock's clock moved sideways as it changed.
@@ -1677,32 +1708,57 @@ _MOBILE_CSS = """<style>
 .st-key-dock, .st-key-dock [data-testid="stHorizontalBlock"] { gap: 0.4rem; }
 .st-key-dock [data-testid="stVerticalBlock"] { gap: 0.4rem; }
 .st-key-dock [data-testid="stMarkdownContainer"] { margin-bottom: 0; }
-.sb { display: flex; align-items: center; justify-content: center; gap: 0.6rem; }
-.sb-side { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 0.5rem; }
-.sb-away { justify-content: flex-end; text-align: right; }
-.sb-home { justify-content: flex-start; text-align: left; }
-.sb-logo { height: 2.6rem; width: auto; flex: 0 0 auto; }
-.sb-name { font-size: 1.2rem; font-weight: 700; line-height: 1.15; }
-.sb-abbr { display: none; }
-.sb-ball { font-size: 0.75em; margin: 0 0.3em; }
-.sb-rec { font-size: 0.75rem; opacity: 0.7; white-space: nowrap; }
-.sb-mid { flex: 0 0 auto; text-align: center; }
-.sb-score { font-size: 1.9rem; font-weight: 700; line-height: 1.1; white-space: nowrap; }
-.sb-dash { opacity: 0.45; margin: 0 0.25em; }
-.sb-status { font-size: 0.8rem; opacity: 0.75; white-space: nowrap; }
-@media (max-width: 640px) {
-  .sb-full { display: none; }
-  .sb-abbr { display: inline; }
-  .sb-logo { height: 1.9rem; }
-  .sb-name { font-size: 1rem; }
-  .sb-score { font-size: 1.5rem; }
-  .sb-rec { font-size: 0.68rem; }
+.st-key-dock { container: dock / inline-size; }
+@container dock (max-width: 600px) {
+  [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .st-key-stepbar) > [data-testid="stColumn"] {
+    min-width: calc(100% - 1.5rem);
+  }
   .st-key-dock .tb { margin: 0.1rem 0 0 !important; }
   .st-key-dock .tb > div { height: 6px !important; }
   .st-key-dock .tb-labels { display: none !important; }
+}
+.st-key-_area { container: areas / inline-size; }
+@container areas (max-width: 640px) {
+  .st-key-_area button { height: auto; padding: 0.3rem 0.15rem 0.25rem; }
+  .st-key-_area button > div { height: auto; overflow: visible; }
+  .st-key-_area button > div > span { flex-direction: column; gap: 0.1rem; align-items: center; }
+  .st-key-_area [data-testid="stIconMaterial"] { font-size: 1.15rem; }
+  .st-key-_area p { line-height: 1.15; }
+}
+.sb { container: sb / inline-size; display: flex; align-items: center; justify-content: center; }
+.sb-side { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 0.5rem; }
+.sb-away { justify-content: flex-end; text-align: right; }
+.sb-home { justify-content: flex-start; text-align: left; }
+.sb-logo { height: var(--sb-logo, 2.6rem); width: auto; flex: 0 0 auto; }
+.sb-name { font-size: var(--sb-name, 1.2rem); font-weight: 700; line-height: 1.15; overflow-wrap: anywhere; }
+.sb-full { display: var(--sb-full, inline); }
+.sb-abbr { display: var(--sb-abbr, none); }
+.sb-ball { font-size: 0.75em; margin: 0 0.3em; }
+.sb-rec { font-size: var(--sb-rec, 0.75rem); opacity: 0.7; }
+.sb-mid { flex: 0 0 auto; text-align: center; margin: 0 var(--sb-gap, 0.6rem); }
+.sb-score { font-size: var(--sb-score, 1.9rem); font-weight: 700; line-height: 1.1; white-space: nowrap; }
+.sb-dash { opacity: 0.45; margin: 0 0.25em; }
+.sb-status { font-size: 0.8rem; opacity: 0.75; white-space: nowrap; }
+@container sb (max-width: 410px) {
+  .sb > * { --sb-full: none; --sb-abbr: inline; --sb-logo: 1.9rem; --sb-name: 1rem; --sb-score: 1.5rem; --sb-rec: 0.68rem; }
+}
+@container sb (max-width: 475px) {
+  .sb-wide > * { --sb-full: none; --sb-abbr: inline; --sb-logo: 1.9rem; --sb-name: 1rem; --sb-score: 1.5rem; --sb-rec: 0.68rem; }
+}
+@container sb (max-width: 585px) {
+  .sb-long > * { --sb-full: none; --sb-abbr: inline; --sb-logo: 1.9rem; --sb-name: 1rem; --sb-score: 1.5rem; --sb-rec: 0.68rem; }
+}
+@container sb (max-width: 670px) {
+  .sb-xlong > * { --sb-full: none; --sb-abbr: inline; --sb-logo: 1.9rem; --sb-name: 1rem; --sb-score: 1.5rem; --sb-rec: 0.68rem; }
+}
+@container sb (max-width: 300px) {
+  .sb > * { --sb-logo: 1.6rem; --sb-score: 1.3rem; --sb-gap: 0.35rem; }
+  .sb-side { gap: 0.25rem; }
+  .sb-ball { margin: 0 0.1em; }
+  .sb-conf { display: none; }
+}
+@media (max-width: 640px) {
   .st-key-stepbar button { min-height: 2.25rem; }
-  .st-key-_area span:has(> [data-testid="stIconMaterial"]) { display: none; }
-  .st-key-_area button { padding-left: 0.3rem; padding-right: 0.3rem; }
 }
 </style>"""
 
