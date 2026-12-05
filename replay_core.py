@@ -4671,6 +4671,8 @@ def coach_features(calls: pd.DataFrame) -> pd.DataFrame:
         "yl": yl, "yl2": yl ** 2, "diff": diff, "late": late, "late_diff": late * diff, "last": last,
         "season": (calls["season"].fillna(2025) - 2022) / 3,
         "fg_prob": calls["FG %"].fillna(0),
+        # the half's last snap, where a field goal is enough (tied or down 3 or fewer; any lead at halftime)
+        "last_kick": last * ((calls["score_differential"] >= -3) | (calls["qtr"] <= 2)).astype(float),
     }, index=calls.index)
 
 
@@ -4739,6 +4741,39 @@ def coach_probs(calls: pd.DataFrame, model: dict, coach: str | None = None) -> p
     p_fg = np.where(no_fg, 0.0, np.where(no_punt, 1.0, p_fg))
     return pd.DataFrame({"Go": p_go, "FG": (1 - p_go) * p_fg, "Punt": (1 - p_go) * (1 - p_fg)},
                         index=calls.index)
+
+
+# Leagues without a 4th-down WP model (college): the same go / field goal /
+# punt logits on the spot alone (distance, field, score, clock), no "what
+# going gains" and no coach leans. models/fourth_choice.json, per league
+# (tools/build_fourth_choice.py, `fit_fourth_choice()`); `coach_probs()` reads it.
+CHOICE_GO_FEATURES = ["const", "log_togo", "short", "yl", "yl2", "diff", "late", "late_diff", "last", "last_kick"]
+CHOICE_FG_FEATURES = ["const", "yl", "yl2", "log_togo", "diff", "late", "late_diff", "last", "last_kick"]
+
+
+def kick_options(sits: pd.DataFrame) -> pd.DataFrame:
+    """`sits` (`fourth_situations()` rows) with placeholder Go / FG / Punt
+    columns for `coach_probs()` without a WP model: FG NaN past
+    `FOURTH_FG_MAX`, Punt NaN inside `FOURTH_PUNT_MIN`, as the decision model
+    leaves them out."""
+    yl = sits["yardline_100"]
+    return sits.assign(Go=np.nan, FG=np.where(yl > FOURTH_FG_MAX, np.nan, 0.0),
+                       Punt=np.where(yl <= FOURTH_PUNT_MIN, np.nan, 0.0), **{"FG %": np.nan})
+
+
+def fit_fourth_choice(sits: pd.DataFrame) -> dict:
+    """The go and field-goal logits of `CHOICE_*_FEATURES` from 4th downs with
+    `choice` (`fourth_situations()` rows), in `coach_probs()`'s format."""
+    c = kick_options(sits.dropna(subset=["choice"]))
+    X = coach_features(c)
+    go = (c["choice"] == "Go").to_numpy(float)
+    kick = (c["choice"] != "Go").to_numpy()
+    w_go = _logit_fit(X[CHOICE_GO_FEATURES].to_numpy(), go)
+    # Where only one kick is open, the choice between them isn't fit.
+    both = kick & c["FG"].notna().to_numpy() & c["Punt"].notna().to_numpy()
+    w_fg = _logit_fit(X.loc[both, CHOICE_FG_FEATURES].to_numpy(), (c.loc[both, "choice"] == "FG").to_numpy(float))
+    return {"go_features": CHOICE_GO_FEATURES, "go": w_go.tolist(), "fg_features": CHOICE_FG_FEATURES,
+            "fg": w_fg.tolist(), "coaches": {}}
 
 
 def coach_lean_label(lean: dict | None, zone: str | None = None) -> str:

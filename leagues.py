@@ -316,6 +316,19 @@ def coach_model() -> dict | None:
         return None
 
 
+FOURTH_CHOICE = Path(__file__).parent / "models" / "fourth_choice.json"
+
+
+@st.cache_resource
+def fourth_choice_model(league_key: str) -> dict | None:
+    """The league's go / field goal / punt model without a WP model
+    (tools/build_fourth_choice.py; college), or None."""
+    try:
+        return json.loads(FOURTH_CHOICE.read_text()).get(league_key)
+    except (OSError, ValueError):
+        return None
+
+
 PASS_RATE_TABLE = Path(__file__).parent / "models" / "pass_rate.csv"
 
 

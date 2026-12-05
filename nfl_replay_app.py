@@ -42,7 +42,7 @@ from replay_core import (
     clock_stops, plays_left, snap_wp_state, three_and_out, timeouts_left,
     PASS_MARGIN_BINS, PASS_PHASES, PASS_STOP_SHARE, after_three_and_out, pass_phase, pass_rate, runoff_secs,
     FOURTH_OPTIONS, FOURTH_TOSS_UP, fourth_down_calls, fourth_down_summary, fourth_down_table, fourth_situations,
-    snap_fourth_situation, coach_lean_label, coach_probs, coach_table, _zone, last_play,
+    snap_fourth_situation, coach_lean_label, coach_probs, kick_options, coach_table, _zone, last_play,
     coach_picks, coach_pick_label,
 )
 from views import (draft_note, 
@@ -999,16 +999,27 @@ if _area == "Game":
                 _pc = coach_probs(pd.concat([_sit_c, _wp_c], axis=1), _cm_c, _coach_c).iloc[0]
                 _kick_call = ({"Pass": _pc["Go"] * _p, "Run": _pc["Go"] * (1 - _p), "FG": _pc["FG"], "Punt": _pc["Punt"]},
                               _coach_c)
+            # No WP model (college): the league's choices by the spot alone.
+            _ch_c = leagues.fourth_choice_model(league.key) if _wp_c is None and not _sit_c.empty else None
+            if _ch_c is not None and not (last_play(_snap) and _snap.qtr == 4 and _lead > 0):
+                _pc = coach_probs(kick_options(_sit_c), _ch_c).iloc[0]
+                _kick_call = ({"Pass": _pc["Go"] * _p, "Run": _pc["Go"] * (1 - _p), "FG": _pc["FG"],
+                               "Punt": _pc["Punt"]}, "spot")
         if _kick_call is not None:
             _shares, _coach_c = _kick_call
+            _spot_only = _coach_c == "spot"
+            _coach_c = None if _spot_only else _coach_c
             _top = sorted(((k, v) for k, v in _shares.items() if v >= 0.005), key=lambda t: -t[1])
             st.markdown("Play call: " + " · ".join((f"**{k} {v:.0%}**" if i == 0 else f"{k} {v:.0%}")
                                                     for i, (k, v) in enumerate(_top)))
             st.markdown(call_bar_html(_shares), unsafe_allow_html=True)
-            st.caption(f"What {_coach_c or 'the average coach'} does in spots like this (go, kick or punt: "
-                       "distance, field position, score, clock and what going would gain, NFL 2019–2025"
-                       + (", his own lean on the average coach's" if _coach_c else "")
-                       + f"); going for it split by how often offenses pass on "
+            st.caption((f"How often FBS teams go for it, kick or punt in spots like this (distance, field "
+                        f"position, score and clock, {_ch_c['fit']['seasons'][0]}–{_ch_c['fit']['seasons'][1]})"
+                        if _spot_only else
+                        f"What {_coach_c or 'the average coach'} does in spots like this (go, kick or punt: "
+                        "distance, field position, score, clock and what going would gain, NFL 2019–2025"
+                        + (", his own lean on the average coach's" if _coach_c else "") + ")")
+                       + f"; going for it split by how often offenses pass on "
                        + f"{_down}{'st' if _down == 1 else 'nd' if _down == 2 else 'rd' if _down == 3 else 'th'} & "
                        + ("1–2" if _dist <= 2 else "3–6" if _dist <= 6 else "7–10" if _dist <= 10 else "11+")
                        + f" ({_p:.0%}).")
