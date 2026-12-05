@@ -41,7 +41,7 @@ from replay_core import (
     FG_RANGE, HURRY_PLAY_SECS, HURRY_RUNOFF_SECS, HURRY_STOP_SHARE, NET_PUNT, RUN_SECS, SCENARIO_SECS, first_downs_to_kneel, fmt_clock, next_snap, scores_needed,
     clock_stops, plays_left, snap_wp_state, three_and_out, timeouts_left,
     PASS_MARGIN_BINS, PASS_PHASES, PASS_STOP_SHARE, after_three_and_out, pass_phase, pass_rate, runoff_secs,
-    FOURTH_OPTIONS, FOURTH_TOSS_UP, fourth_down_calls, fourth_down_summary, fourth_down_table, fourth_situations,
+    FOURTH_OPTIONS, FOURTH_TOSS_UP, fourth_down_calls, fourth_down_summary, fourth_down_table, fourth_choice_table, fourth_situations,
     snap_fourth_situation, coach_lean_label, coach_probs, kick_options, coach_table, _zone, last_play,
     coach_picks, coach_pick_label,
 )
@@ -1208,15 +1208,18 @@ elif _area == "Plays":
     # Every revealed 4th down, graded by the win probability after each choice
     # (the state before the snap and the choice the row itself shows: nothing
     # after the cursor). NFL regulation only.
-    _wps4 = None
-    if not hide_wp and not revealed.empty:
+    _wps4 = _ch4 = None
+    if not revealed.empty:
         _sits4 = fourth_situations(revealed)
         # Empty (not None) before the first 4th down where the league has a
         # model, so the tab is there from the start and the tabs don't change.
-        _wps4 = league.fourth_down_wp(_sits4)
+        _wps4 = None if hide_wp else league.fourth_down_wp(_sits4)
+        # No WP model (college): what teams usually do there instead. Not a
+        # win probability, so Hide win probability leaves it.
+        _ch4 = leagues.fourth_choice_model(league.key) if _wps4 is None else None
     # Every field goal try and punt names its kicker: hidden with the player leaders.
     _kicks_df = None if hide_leaders else kick_log(revealed)
-    _pt_names = (["Play by play", "Top plays", "Explosive"] + (["4th downs"] if _wps4 is not None else [])
+    _pt_names = (["Play by play", "Top plays", "Explosive"] + (["4th downs"] if _wps4 is not None or _ch4 is not None else [])
                  + (["Kicks"] if _kicks_df is not None else []))
     _pt = dict(zip(_pt_names, st.tabs(_pt_names)))
     with _pt["Play by play"]:
@@ -1340,6 +1343,21 @@ elif _area == "Plays":
         with _pt["4th downs"]:
             if _sits4.empty:
                 st.caption("No 4th downs yet.")
+            elif _wps4 is None:
+                _t4 = fourth_choice_table(_sits4, _ch4)
+                _odd4 = int((_t4["Choice"] != _t4["Usually"]).sum())
+                st.caption(f"{len(_t4)} 4th downs so far"
+                           + (f", {_odd4} not what teams usually do there" if _odd4 else "") + ".")
+                stat_table(style_fourth_downs(_t4), hide_index=True)
+                st.caption(" · ".join(
+                    f"**{t}**: went for it {int((g['Choice'] == 'Go').sum())} of {len(g)}, "
+                    f"{g['Go'].sum():.1f} expected" for t, g in _t4.groupby("Team", sort=False)))
+                _f4 = _ch4["fit"]
+                st.caption("Go, FG and Punt: how often FBS teams go for it, kick or punt in that spot "
+                           f"(distance, field position, score and clock, {_f4['seasons'][0]}–{_f4['seasons'][1]}), "
+                           "the usual one underlined. What teams do, not what's best: college has no "
+                           "win probability model to grade the calls with. Expected: the go chances summed. "
+                           "Fakes count as going for it; regulation only.")
             else:
                 _calls4 = fourth_down_calls(_sits4, _wps4)
                 _n_off = int((_calls4["Verdict"].str.startswith("Should")).sum())

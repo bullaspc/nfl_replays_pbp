@@ -292,7 +292,8 @@ _CLOSE = "background-color: #fff3cd; color: #856404"
 
 def style_fourth_downs(df: pd.DataFrame):
     """The 4th-down decisions (replay_core.fourth_down_table()): each
-    option's win probability, the best one bold; Verdict green for the right
+    option's win probability, the best one bold (fourth_choice_table(): how
+    often teams choose each, the usual one bold); Verdict green for the right
     call, amber for a close one, red otherwise; WP lost in points."""
     opts = [c for c in ("Go", "FG", "Punt") if c in df.columns]
     fmt = {c: "{:.1%}" for c in opts}
@@ -300,10 +301,13 @@ def style_fourth_downs(df: pd.DataFrame):
         fmt["WP lost"] = lambda v: "—" if pd.isna(v) else ("0.0" if v < 0.0005 else f"{v * 100:.1f}")
     styled = df.style.format(fmt, na_rep="—")
 
+    # The best option (Call), or without a WP model the usual one (Usually).
+    call = "Call" if "Call" in df.columns else "Usually" if "Usually" in df.columns else None
+
     def _best(row):
-        return ["font-weight: bold; text-decoration: underline" if c == row.get("Call") else ""
+        return ["font-weight: bold; text-decoration: underline" if call and c == row.get(call) else ""
                 for c in row.index]
-    styled = styled.apply(_best, axis=1, subset=[*opts, "Call"] if "Call" in df.columns else opts)
+    styled = styled.apply(_best, axis=1, subset=[*opts, call] if call else opts)
 
     def _verdict(v):
         return _GOOD if v == "Right call" else _CLOSE if v == "Close" else _BAD if str(v).startswith("Should") else ""

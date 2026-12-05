@@ -4578,6 +4578,25 @@ def fourth_down_table(calls: pd.DataFrame, coach_model: dict | None = None,
     return pd.DataFrame(rows)
 
 
+def fourth_choice_table(sits: pd.DataFrame, model: dict) -> pd.DataFrame:
+    """The replay's 4th downs without a WP model (college): one row per 4th
+    down, Q, Clock, Team, Situation, Score, how often teams go, kick or punt
+    there (`coach_probs()` on `fit_fourth_choice()`'s model), Usually (the
+    likeliest) and Choice. Not a grade: what teams do, not what's best."""
+    if sits.empty:
+        return pd.DataFrame()
+    probs = coach_probs(kick_options(sits), model)
+    rows = []
+    for (_, r), (_, p) in zip(sits.iterrows(), probs.iterrows()):
+        secs = r["half_seconds_remaining"] - (900 if r["qtr"] in (1, 3) else 0)
+        m = int(r["score_differential"])
+        rows.append({
+            "Q": period_label(r["qtr"]), "Clock": fmt_clock(secs), "Team": r["posteam"],
+            "Situation": _fourth_label(r), "Score": "Tied" if m == 0 else f"{m:+d}",
+            "Go": p["Go"], "FG": p["FG"], "Punt": p["Punt"], "Usually": p.idxmax(), "Choice": r["choice"]})
+    return pd.DataFrame(rows)
+
+
 def fourth_down_summary(calls: pd.DataFrame) -> pd.DataFrame:
     """Per team: 4th downs, Go % (how often it went), Model go % (how often
     the model says go), Agree %, Should go (stayed off the field when the
