@@ -740,13 +740,15 @@ def style_situational_matchup(df: pd.DataFrame, offense: str, defense: str, tint
     """A `replay_core.situational_matchup`: per metric the offense's value
     ("O") and what the defense allowed ("D"), each with its plays in
     brackets and colored by percentile, then the edge as in
-    `style_matchup_table` ("—": too few plays for one)."""
+    `style_matchup_table` ("—": too few plays for one). Success rates are
+    shown as "45%", EPA/play as "+0.12"."""
     shown, colors_by_col = {}, {}
     for m in metrics:
         kind = "Run" if m.startswith("Rush") else "Pass"
+        fmt = "{:+.2f}" if "EPA" in m else "{:.0f}%"
         for side, team in (("O", offense), ("D", defense)):
             col = f"{kind} {side}"
-            shown[col] = ["—" if pd.isna(v) else f"{v:.0f}% ({int(n)})"
+            shown[col] = ["—" if pd.isna(v) else f"{fmt.format(v)} ({int(n)})"
                           for v, n in zip(df[f"{m} {side}"], df[f"_{m} {side} n"])]
             colors_by_col[col] = [percentile_color(p) for p in df[f"_{m} {side} pct"]]
         edges = df[f"{m} edge"]

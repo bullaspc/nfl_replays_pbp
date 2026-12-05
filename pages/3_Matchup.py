@@ -38,6 +38,8 @@ st.set_page_config(page_title="Matchup", layout="wide", page_icon="🆚")
 mobile_css()  # the section links' sticky row
 
 SIDES = {"Offense": "posteam", "Defense (allowed)": "defteam"}
+# The By down and distance toggle: which pass and run metrics the tables show.
+SITUATION_VIEWS = {"Success rate": ("Pass SR%", "Rush SR%"), "EPA/play": ("Pass EPA/play", "Rush EPA/play")}
 LEADERS = MATCHUP_LEADERS
 _TODAY = date.today()
 # A season is named for the year it starts in; before September it's last year's.
@@ -163,8 +165,9 @@ sel_plays = leagues.season_plays(league, season, stamp, weeks, "Both", play_filt
 # Ranked among the same teams as the main tables.
 sit_off = tables["situational_team"][tables["situational_team"].index.isin(off_table.index)]
 sit_def = tables["situational_defense"][tables["situational_defense"].index.isin(def_table.index)]
-situational = {away: situational_matchup(sit_off, sit_def, away, home, sel_plays),
-               home: situational_matchup(sit_off, sit_def, home, away, sel_plays)}
+_sit_metrics = tuple(m for ms in SITUATION_VIEWS.values() for m in ms)
+situational = {away: situational_matchup(sit_off, sit_def, away, home, sel_plays, _sit_metrics),
+               home: situational_matchup(sit_off, sit_def, home, away, sel_plays, _sit_metrics)}
 
 # What the numbers cover, for the captions and the preview.
 n_teams = len(off_table)
@@ -478,10 +481,13 @@ st.caption(f"{side_label}: each team's value and place. **Δ** is {nm(away)} ({a
 
 # ---------- Down and distance ----------
 st.subheader("By down and distance", anchor="downs")
+sit_view = st.segmented_control("Metric", list(SITUATION_VIEWS), default="Success rate", key="_mu_sit_metric",
+                                label_visibility="collapsed") or "Success rate"
 for off, def_ in ((away, home), (home, away)):  # stacked: seven columns each
     st.markdown(f"**{nm(off)} offense** vs {nm(def_)} defense · O = offense, D = defense allowed")
-    stat_table(style_situational_matchup(situational[off], off, def_, tints))
-st.caption("Success rate (EPA > 0), the season's plays in brackets. Early downs are 1st–2nd, late 3rd–4th; "
+    stat_table(style_situational_matchup(situational[off], off, def_, tints, SITUATION_VIEWS[sit_view]))
+st.caption(("Success rate (EPA > 0)" if sit_view == "Success rate" else "EPA per play")
+           + ", the season's plays in brackets. Early downs are 1st–2nd, late 3rd–4th; "
            "short is 1–3 yards to go, medium 4–6, long 7+. Passes include sacks but not spikes, "
            f"runs leave out kneels. No edge (—) unless both sides have {SITUATION_MIN_PLAYS}+ "
            "plays there.")
