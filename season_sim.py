@@ -188,34 +188,49 @@ def game_features(games: pd.DataFrame, proj: dict[str, pd.DataFrame], lost: dict
 FINALS_DAYS = 10
 
 
-def espn_finals(league_key: str, day: str, timeout: float = 10) -> pd.DataFrame:
+LIVE_COL = "_live"  # on a schedule row counted at a game in progress's score: "BUF 21, MIA 17 (7:12 - 3rd)"
+FINALS_COLS = ["event_id", "home_score", "away_score", "live"]
+
+
+def espn_finals(league_key: str, day: str, timeout: float = 10, live: bool = False) -> pd.DataFrame:
     """ESPN's finished games on `day` (YYYYMMDD, US Eastern), for a league key
-    ("NFL" / "CFB"): event_id, home_score, away_score. Empty if it can't be read."""
+    ("NFL" / "CFB"): event_id, home_score, away_score, live (None for a final).
+    With `live`, games in progress too, at their current score, `live` their
+    score line and status; never one tied right now, which isn't a result
+    either way. Empty if it can't be read."""
     url, params = scoreboard.SCOREBOARDS[league_key]
     try:
         r = requests.get(url, params={**params, "dates": day}, headers=ESPN_HEADERS, timeout=timeout)
         r.raise_for_status()
         events = r.json().get("events", [])
     except Exception:
-        return pd.DataFrame(columns=["event_id", "home_score", "away_score"])
+        return pd.DataFrame(columns=FINALS_COLS)
     rows = []
     for e in events:
-        if not e.get("status", {}).get("type", {}).get("completed"):
+        stype = e.get("status", {}).get("type", {})
+        going = live and stype.get("state") == "in"
+        if not stype.get("completed") and not going:
             continue
         comp = (e.get("competitions") or [{}])[0]
         side = {c.get("homeAway"): c for c in comp.get("competitors", [])}
         try:
-            rows.append({"event_id": str(e["id"]), "home_score": float(side["home"]["score"]),
-                         "away_score": float(side["away"]["score"])})
+            home, away = float(side["home"]["score"]), float(side["away"]["score"])
         except (KeyError, TypeError, ValueError):
             continue
-    return pd.DataFrame(rows, columns=["event_id", "home_score", "away_score"])
+        if going and home == away:
+            continue
+        note = None
+        if going:
+            ab = {s: str((side[s].get("team") or {}).get("abbreviation") or "?") for s in ("away", "home")}
+            note = f"{ab['away']} {away:.0f}, {ab['home']} {home:.0f} ({stype.get('shortDetail') or 'in progress'})"
+        rows.append({"event_id": str(e["id"]), "home_score": home, "away_score": away, "live": note})
+    return pd.DataFrame(rows, columns=FINALS_COLS)
 
 
-def _finals(league_key: str, days: list[str]) -> pd.DataFrame:
-    frames = [f for f in (espn_finals(league_key, d) for d in days) if not f.empty]
+def _finals(league_key: str, days: list[str], live: bool = False) -> pd.DataFrame:
+    frames = [f for f in (espn_finals(league_key, d, live=live) for d in days) if not f.empty]
     return (pd.concat(frames, ignore_index=True).drop_duplicates("event_id").set_index("event_id")
-            if frames else pd.DataFrame(columns=["home_score", "away_score"]))
+            if frames else pd.DataFrame(columns=FINALS_COLS[1:]))
 
 
 def pending_days(kickoff: pd.Series, done: pd.Series, now: pd.Timestamp | None = None) -> list[str]:
@@ -227,9 +242,11 @@ def pending_days(kickoff: pd.Series, done: pd.Series, now: pd.Timestamp | None =
     return sorted(set(k[m].dt.tz_convert("America/New_York").dt.strftime("%Y%m%d")))
 
 
-def nfl_with_finals(sched: pd.DataFrame, now: pd.Timestamp | None = None) -> pd.DataFrame:
+def nfl_with_finals(sched: pd.DataFrame, now: pd.Timestamp | None = None, live: bool = False) -> pd.DataFrame:
     """nflverse's schedule with ESPN's finals on the games it doesn't have
-    a result for yet (matched by ESPN event id)."""
+    a result for yet (matched by ESPN event id). With `live`, games in
+    progress count at their current score too (not tied ones), marked in
+    `LIVE_COL`."""
     if sched.empty or "espn" not in sched.columns:
         return sched
     kick = pd.to_datetime(sched["gameday"].astype(str) + " " + sched["gametime"].fillna("00:00").astype(str),
@@ -238,7 +255,7 @@ def nfl_with_finals(sched: pd.DataFrame, now: pd.Timestamp | None = None) -> pd.
     days = pending_days(kick, sched["result"].notna(), now)
     if not days:
         return sched
-    finals = _finals("NFL", days)
+    finals = _finals("NFL", days, live)
     if finals.empty:
         return sched
     out = sched.copy()
@@ -247,18 +264,22 @@ def nfl_with_finals(sched: pd.DataFrame, now: pd.Timestamp | None = None) -> pd.
     out.loc[hit, "home_score"] = finals.loc[ev, "home_score"].to_numpy()
     out.loc[hit, "away_score"] = finals.loc[ev, "away_score"].to_numpy()
     out.loc[hit, "result"] = out.loc[hit, "home_score"] - out.loc[hit, "away_score"]
+    if live:
+        out.loc[hit, LIVE_COL] = finals.loc[ev, "live"].to_numpy()
     return out
 
 
-def cfb_with_finals(sched: pd.DataFrame, now: pd.Timestamp | None = None) -> pd.DataFrame:
+def cfb_with_finals(sched: pd.DataFrame, now: pd.Timestamp | None = None, live: bool = False) -> pd.DataFrame:
     """sportsdataverse's college schedule with ESPN's finals on the games
-    it doesn't have as completed yet (its game_id is ESPN's event id)."""
+    it doesn't have as completed yet (its game_id is ESPN's event id). With
+    `live`, games in progress count at their current score too (not tied
+    ones), marked in `LIVE_COL`."""
     if sched.empty or "start_date" not in sched.columns:
         return sched
     days = pending_days(sched["start_date"], sched["completed"], now)
     if not days:
         return sched
-    finals = _finals("CFB", days)
+    finals = _finals("CFB", days, live)
     if finals.empty:
         return sched
     out = sched.copy()
@@ -267,7 +288,21 @@ def cfb_with_finals(sched: pd.DataFrame, now: pd.Timestamp | None = None) -> pd.
     out.loc[hit, "home_points"] = finals.loc[ev, "home_score"].to_numpy()
     out.loc[hit, "away_points"] = finals.loc[ev, "away_score"].to_numpy()
     out.loc[hit, "completed"] = True
+    if live:
+        out.loc[hit, LIVE_COL] = finals.loc[ev, "live"].to_numpy()
     return out
+
+
+def live_games(sched: pd.DataFrame) -> list[str]:
+    """The games in progress a schedule counts at their current score."""
+    return sched[LIVE_COL].dropna().tolist() if LIVE_COL in sched.columns else []
+
+
+def live_key(sched: pd.DataFrame) -> str:
+    """Part of a run's cache key: the games counted in progress and their
+    scores, so a run is redone when a score changes ("" with none)."""
+    games = live_games(sched)
+    return results_key(games) if games else ""
 
 
 def results_key(finished_ids) -> str:

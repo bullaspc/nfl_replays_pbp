@@ -76,6 +76,13 @@ def _schedule(season: int) -> pd.DataFrame:
     return sim.nfl_with_finals(leagues.load_schedule(season))
 
 
+@st.cache_data(ttl=30, show_spinner=False)
+def _live_schedule(season: int) -> pd.DataFrame:
+    """`_schedule()` with the games in progress counted at their current
+    score (not tied ones), for the Count games in progress toggle."""
+    return sim.nfl_with_finals(_schedule(season), live=True)
+
+
 sched = _schedule(season)
 if sched.empty:
     st.title(f"🎲 {season} NFL season simulation")
@@ -103,6 +110,13 @@ with st.sidebar:
                          help="Now: every game played so far counts. Start of week k: only the "
                               "games before week k count, with that week's injury reports, as "
                               "they were known then.")
+    live = as_of is None and st.toggle(
+        "Count games in progress as final", key="_sim_live",
+        help="Each game being played counts as if it ended at its current score (ESPN's, as of the "
+             "last 30 seconds; rerun the page for newer ones). A game tied right now isn't counted: "
+             "it's simulated like the games left.")
+    if live:
+        sched = _live_schedule(season)
     level_label = st.segmented_control("Confidence level", list(sim.CONFIDENCE_LEVELS), default="90%",
                                        key="_sim_level",
                                        help="The share of the runs each range (wins, draft pick) "
@@ -133,11 +147,12 @@ def _prior(season: int) -> pd.Series | None:
 
 
 @st.cache_data(max_entries=4, show_spinner=False, ttl=6 * 3600)
-def _run(season: int, stamp: str, avail_stamp: str, as_of: int | None, results: str):
+def _run(season: int, stamp: str, avail_stamp: str, as_of: int | None, results: str, live: bool = False):
     """The simulation for a season from a week (None: now), cached by the
     data's stamps and the games finished so far (`results`, so a new final
-    redoes it): (SimInput, games left, lineup changes, SimResult, the weeks
-    the numbers cover)."""
+    or a new score of a game counted in progress redoes it; `live`: games in
+    progress count at their score): (SimInput, games left, lineup changes,
+    SimResult, the weeks the numbers cover)."""
     pbp = league.season_pbp(season, stamp)
     played_weeks = sorted(int(w) for w in pbp.loc[~pbp["postseason"], "week"].dropna().unique())
     weeks = [w for w in played_weeks if as_of is None or w < as_of]
@@ -148,7 +163,7 @@ def _run(season: int, stamp: str, avail_stamp: str, as_of: int | None, results: 
         off = season_qualified(tables["offense"], SEASON_MIN_PLAYS)
         def_ = season_qualified(tables["defense"], SEASON_MIN_PLAYS)
     avail = league.availability(season)
-    inp, left, changes = sim.prepare(season, _schedule(season), off, def_, _prior(season - 1),
+    inp, left, changes = sim.prepare(season, (_live_schedule if live else _schedule)(season), off, def_, _prior(season - 1),
                                      leagues.load_team_divisions(), model, avail.snaps, avail.injuries,
                                      avail.roster, as_of)
     return inp, left, changes, sim.simulate(inp), (weeks[0], weeks[-1]) if weeks else None
@@ -157,7 +172,8 @@ def _run(season: int, stamp: str, avail_stamp: str, as_of: int | None, results: 
 try:
     with st.spinner(f"Playing out the {season} season {sim.SIM_RUNS:,} times…"):
         inp, left, changes, res, span = _run(season, stamp, avail_stamp, as_of,
-                                             sim.results_key(sched.loc[sched["result"].notna(), "game_id"]))
+                                             sim.results_key(sched.loc[sched["result"].notna(), "game_id"])
+                                             + sim.live_key(sched), live)
 except leagues.GameLoadError as e:
     st.title(f"🎲 {season} NFL season simulation")
     st.warning(str(e))
@@ -192,6 +208,10 @@ st.caption(f"From {numbers}, opponent-adjusted"
               "; lineups from that week's injury reports and rosters" if not avail.injuries.empty else "")
            + f". Ranges hold {level_label} of the runs; a probability's own margin of error is at most "
            f"±{sim.mc_margin(0.5, res.runs, level):.1%} at that level.")
+if live:
+    in_progress = sim.live_games(sched)
+    st.caption("Games in progress counted as final at their current score: " + "; ".join(in_progress) + "."
+               if in_progress else "No game in progress is counted: none is being played, or each is tied.")
 
 section_nav([("Standings", "standings"), ("Playoffs", "playoffs"), ("Draft order", "draft"),
              ("Team", "team"), ("Games", "games"), ("How it works", "how")])

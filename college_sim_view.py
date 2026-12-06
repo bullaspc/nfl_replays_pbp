@@ -37,6 +37,13 @@ def _schedule(season: int) -> pd.DataFrame:
     return sim.cfb_with_finals(leagues.load_cfb_schedule(season))
 
 
+@st.cache_data(ttl=30, show_spinner=False)
+def _live_schedule(season: int) -> pd.DataFrame:
+    """`_schedule()` with the games in progress counted at their current
+    score (not tied ones), for the Count games in progress toggle."""
+    return sim.cfb_with_finals(_schedule(season), live=True)
+
+
 @st.cache_data(ttl=6 * 3600, show_spinner=False)
 def _conferences(season: int) -> pd.DataFrame:
     return cfp_sim.read_conferences(season)
@@ -112,13 +119,14 @@ def _store_tables(season: int, manifest: dict, weeks: tuple[int, int]) -> dict |
 
 
 @st.cache_data(max_entries=4, show_spinner=False, ttl=6 * 3600)
-def _run(season: int, stamp: str, as_of: int | None, results: str):
+def _run(season: int, stamp: str, as_of: int | None, results: str, live: bool = False):
     """The college simulation for a season from a week (None: now), cached by
     the data's stamp and the games finished so far (`results`, so a new final
-    redoes it): (CollegeInput, games left, CollegeResult, the weeks the
-    numbers cover)."""
+    or a new score of a game counted in progress redoes it; `live`: games in
+    progress count at their score): (CollegeInput, games left, CollegeResult,
+    the weeks the numbers cover)."""
     model = cfp_sim.load_model()
-    sched = _schedule(season)
+    sched = (_live_schedule if live else _schedule)(season)
     ids = leagues.load_cfb_team_ids(season, stamp)
     final = COLLEGE.season_final(season)
     stored = cfp_sim.stored_tables(season) if final else None  # tools/build_cfb_sim_inputs.py
@@ -224,6 +232,13 @@ def render(latest_season: int) -> None:
                              key=f"_sim_cfb_from_{season}_{spoiler_week}",
                              help="Now: every game played so far counts. Start of week k: only the "
                                   "games before week k, as they were known then.")
+        live = as_of is None and st.toggle(
+            "Count games in progress as final", key="_sim_cfb_live",
+            help="Each game being played counts as if it ended at its current score (ESPN's, as of the "
+                 "last 30 seconds; rerun the page for newer ones). A game tied right now isn't counted: "
+                 "it's simulated like the games left.")
+        if live:
+            sched = _live_schedule(season)
         level_label = st.segmented_control("Confidence level", list(sim.CONFIDENCE_LEVELS), default="90%",
                                            key="_sim_cfb_level",
                                            help="The share of the runs each range of wins holds, and the "
@@ -234,7 +249,7 @@ def render(latest_season: int) -> None:
     try:
         with st.spinner(f"Playing out the {season} season {sim.SIM_RUNS:,} times…"):
             inp, left, res, span = _run(season, stamp, as_of, sim.results_key(
-                sched.loc[sched["completed"].fillna(False).astype(bool), "game_id"]))
+                sched.loc[sched["completed"].fillna(False).astype(bool), "game_id"]) + sim.live_key(sched), live)
     except leagues.GameLoadError as e:
         st.title(f"🎲 {season} college football simulation")
         st.warning(str(e))
@@ -263,6 +278,10 @@ def render(latest_season: int) -> None:
                 "season's" if span else "From last season's numbers alone (no games yet)")
                + f". The playoff: {cfp_sim.format_note(season)}. Ranges hold at least {level_label} of the "
                f"runs; a probability's own margin of error is at most ±{sim.mc_margin(0.5, res.runs, level):.1%}.")
+    if live:
+        in_progress = sim.live_games(sched)
+        st.caption("Games in progress counted as final at their current score: " + "; ".join(in_progress) + "."
+                   if in_progress else "No game in progress is counted: none is being played, or each is tied.")
     section_nav([("Playoff race", "race"), ("Bracket", "bracket"), ("Conferences", "conferences"),
                  ("Bowls", "bowls"),
                  ("Team", "team"), ("Games", "games"), ("How it works", "how")])
