@@ -249,8 +249,7 @@ with st.sidebar:
     # phone, but the cursor needs them before that: they're read here from
     # their keys, with the URL's values until the popover has drawn them.
     live_open = source == "live" and live_state != "post"
-    if live_open:  # a game still being played: say so instead of "Tape-Delay Replay"
-        _head_title.title("🔴 " + league.title.removeprefix("🏈 ").replace("Tape-Delay Replay", "Live"))
+    if live_open:  # a game still being played: say so in the tagline; the title stays the same
         _head_tagline.caption("Spoiler-free: plays unlock as your broadcast airs them.")
     # Full game: the whole game at once, for analysis of a game already seen.
     # Its own checkbox at the top so it's easy to find; turning it on asks
@@ -1658,7 +1657,7 @@ elif _area == "Players":
     if _avail.source and isinstance(_gameday, str) and pd.notna(game_row.get("week")):
         _chart = formation.load_depth_chart(season, before=_gameday)
         if not _chart.empty:
-            with st.expander("🏈 Formation", expanded=False, key="_exp_formation"):
+            with st.expander("🏈 Formation", expanded=True, key="_exp_formation"):
                 _wk = str(game_id)[:7]  # "2025_05": season and week, sorts by week
                 _snap_ids = {t: [g for g in _avail.snaps.loc[_avail.snaps["team"] == t, "game_id"].unique()
                                  if str(g)[:7] < _wk] if not _avail.snaps.empty else []
