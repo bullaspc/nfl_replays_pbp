@@ -18,6 +18,7 @@ import streamlit as st
 import fresh  # reload modules a hot update left stale, before importing from them
 fresh.reload_stale()
 import leagues
+import spoilers
 from rosters import load_roster, roster_groups, roster_table
 from replay_core import (
     ADJUST_MAX_PASSES, CHART_ROWS, CLASS_COL, COMPARE_ABS_FULL, COMPARE_FULL_PCT, COMPARE_MODES, PLAYER_LOWER_IS_BETTER, EXPLOSIVE_RUN_YDS, HEAVY_BOX, LINE_ROWS, NGS_CHART_COLS, NGS_COLS, NGS_GLOSSARY,
@@ -98,8 +99,7 @@ with st.sidebar:
                                  max_value=LATEST_SEASON, value=LATEST_SEASON, key="_ss_season"))
 
 st.title(f"📊 {league.name} Season Stats · {season}")
-st.caption("The replay's team and player stats over a season. This page shows results: "
-           "it isn't spoiler-safe.")
+_title_note = st.empty()  # filled once the spoiler line is known (sidebar, below)
 
 stamp = league.stamp()
 # College rosters' class years (Fr … Sr) for the player tables; empty for the NFL.
@@ -116,6 +116,25 @@ except leagues.GameLoadError as e:
 
 reg_weeks = sorted(int(w) for w in pbp_all.loc[~pbp_all["postseason"], "week"].dropna().unique())
 has_post = bool(pbp_all["postseason"].any())
+
+with st.sidebar:
+    # The spoiler line: only the weeks before it, and the postseason only
+    # once all of it is before it (it isn't picked by week).
+    spoiler_week = spoilers.picker(league, season, stamp, "season")
+if spoiler_week is None:
+    _title_note.caption("The replay's team and player stats over a season. This page shows "
+                        "results: set **Hide results from** in the sidebar to leave out the "
+                        "weeks you haven't watched.")
+else:
+    _line = spoilers.label(league, season, stamp, spoiler_week)
+    _title_note.caption(f"The replay's team and player stats over a season, before {_line}: "
+                        f"nothing from {_line} on is counted or shown (**Hide results from**).")
+    reg_weeks = [w for w in reg_weeks if w < spoiler_week]
+    has_post = has_post and not (spoilers.pbp_weeks(league, pbp_all[pbp_all["postseason"]])
+                                 >= spoiler_week).any()
+    if not reg_weeks and not has_post:
+        st.info(f"No games before {_line}.")
+        st.stop()
 
 with st.sidebar:
     parts = [p for p, (reg, post) in leagues.SEASON_PARTS.items()
@@ -437,6 +456,12 @@ with tab_team:
         upcoming = None
     if play_filter.weather:
         upcoming = None  # no weather before kickoff
+    if spoiler_week is not None and not play_filter.weather:
+        # Games past the spoiler line are listed like games still to play: no score.
+        _g = league.games(season, stamp)
+        _g = _g[(spoilers.game_weeks(league, _g) >= spoiler_week)
+                & ~_g["game_id"].isin(upcoming["game_id"] if upcoming is not None else [])]
+        upcoming = pd.concat([_g, upcoming]) if upcoming is not None else _g
     if upcoming is not None and VENUES[venue] and not upcoming.empty:
         upcoming = upcoming[upcoming[VENUES[venue]] == team]
     schedule = team_schedule(sel_games, sit_plays, team, upcoming)
@@ -446,7 +471,9 @@ with tab_team:
         if _school_names:
             schedule = schedule.assign(Opp=schedule["Opp"].map(_named_opp))
         stat_table(style_team_schedule(schedule), hide_index=True, pin="Opp")
-        st.caption("Each game's final score (games still to play: the kickoff date), the offense's EPA/play and what the defense allowed "
+        st.caption("Each game's final score (games still to play"
+                   + (" or past the spoiler line" if spoiler_week is not None else "")
+                   + ": the kickoff date), the offense's EPA/play and what the defense allowed "
                    "(scrimmage plays, as played: not opponent-adjusted), and Net = offense − "
                    "defense. Colors rank each game against every team-game in the selection: "
                    "green = top, red = bottom.")
@@ -684,6 +711,9 @@ with tab_team:
         st.markdown("<span id='ss-injuries'></span>**Injury report**", unsafe_allow_html=True)
         team_reports = (avail.injuries[avail.injuries["team"] == team] if not avail.injuries.empty
                         else avail.injuries)
+        if spoiler_week is not None and not team_reports.empty:
+            # The week's own report comes before its games; a later one tells of them.
+            team_reports = team_reports[team_reports["week"] <= spoiler_week]
         if avail.injuries.empty:
             st.caption("The injury reports couldn't be loaded.")
         elif team_reports.empty:
@@ -696,8 +726,9 @@ with tab_team:
             if not units.empty:
                 stat_table(style_availability_summary(units), hide_index=True)
             stat_table(style_injury_report(report), hide_index=True)
-            st.caption(f"Week {report_week}, {team_name}'s latest report (as of "
-                       f"{avail.as_of or 'the latest build'}).")
+            st.caption(f"Week {report_week}, {team_name}'s latest report"
+                       + (" before the spoiler line." if spoiler_week is not None else
+                          f" (as of {avail.as_of or 'the latest build'})."))
             # The column notes run about eight lines on a phone: collapsed, as on Matchup.
             with st.expander("How to read the report", expanded=False, key="_ss_exp_report_help"):
                 st.caption(

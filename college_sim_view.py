@@ -18,6 +18,7 @@ import streamlit as st
 
 import cfp_sim
 import leagues
+import spoilers
 import replay_core as core
 import season_sim as sim
 import season_store
@@ -210,10 +211,17 @@ def render(latest_season: int) -> None:
     unfinished = final.empty or final["home_points"].isna().any()
     options = ([None] if unfinished else []) + [w for w in weeks if w <= last_week]
     with st.sidebar:
-        default = 0 if options[0] is None else options.index(max(w for w in options if w <= 10))
+        # The spoiler line: start from it at the latest, never Now, and don't
+        # show what happened (Actual, Made it, bowl results).
+        spoiler_week = spoilers.picker(COLLEGE, season, COLLEGE.stamp(), "sim")
+    if spoiler_week is not None:
+        options = [w for w in options if w is not None and w <= spoiler_week] or [weeks[0]]
+    with st.sidebar:
+        default = (len(options) - 1 if spoiler_week is not None else
+                   0 if options[0] is None else options.index(max(w for w in options if w <= 10)))
         as_of = st.selectbox("Simulate from", options, index=default,
                              format_func=lambda w: "Now" if w is None else f"Start of week {w}",
-                             key=f"_sim_cfb_from_{season}",
+                             key=f"_sim_cfb_from_{season}_{spoiler_week}",
                              help="Now: every game played so far counts. Start of week k: only the "
                                   "games before week k, as they were known then.")
         level_label = st.segmented_control("Confidence level", list(sim.CONFIDENCE_LEVELS), default="90%",
@@ -237,7 +245,7 @@ def render(latest_season: int) -> None:
     ids = dict(zip(ids_df["id"], ids_df["abbr"]))
     ranking, rank_label = _ranking(season, as_of)
     cfp_now = {ids.get(i): r for i, r in ranking.items()}
-    actual = _actual(season, ids) if as_of is not None else None
+    actual = _actual(season, ids) if as_of is not None and spoiler_week is None else None
 
     def nm(t: str) -> str:
         return names.get(t, t)

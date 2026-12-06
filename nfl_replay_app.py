@@ -33,6 +33,7 @@ import leagues
 import records
 import replay_core as core
 import scoreboard
+import spoilers
 from replay_core import (
     EXPLOSIVE_RUN_YDS, GAME_SECONDS, LINE_LOWER_IS_BETTER, boxscore, cursor_anchor, cursor_from_anchor, cursor_from_elapsed,
     down_distance, drive_chart, drive_field_spots, explosive_plays, field_pos_label, filter_plays,
@@ -111,20 +112,6 @@ SHIELDS = ("wp", "desc", "leaders", "ticker", "blur")
 _shielded = set(_url.get("hide", "ticker").split(","))
 
 
-def _later_games(league, season: int, games: pd.DataFrame) -> pd.Series:
-    """Games whose place on a team's list gives earlier results away: the
-    postseason, and college conference title games (the schedule's notes)."""
-    later = games.apply(leagues.is_postseason, axis=1).astype(bool)
-    if league is leagues.COLLEGE and not games.empty:
-        sched = leagues.load_cfb_schedule(season)
-        if {"game_id", "notes"} <= set(sched.columns):
-            notes = (sched.assign(game_id=sched["game_id"].astype(str))
-                     .drop_duplicates("game_id").set_index("game_id")["notes"])
-            later |= (games["game_id"].astype(str).map(notes).fillna("").astype(str)
-                      .str.contains(r"\bChampionship\b"))
-    return later
-
-
 def _url_anchor(name: str) -> tuple[float, int]:
     """A cursor_anchor() saved as "elapsed:rank"; KeyError/ValueError if absent."""
     e, rank = _url[name].split(":")
@@ -172,8 +159,6 @@ with st.container(key="page_head"):
     _head_title, _head_tagline = st.empty(), st.empty()
     _head_title.title(league.title)
     _head_tagline.caption("Spoiler-free boxscore that unlocks as your broadcast progresses.")
-# Where the page asks for a game when none is picked yet (see the Game box).
-_landing = st.empty()
 
 with st.sidebar:
     season = int(st.number_input("Season", min_value=league.first_season,
@@ -189,6 +174,11 @@ with st.sidebar:
     if games.empty:
         st.warning(f"No games found for the {season} season yet.")
         st.stop()
+    # The spoiler line: no week after it is listed (the game on screen stays).
+    spoiler_week = spoilers.picker(league, season, stamp, "replay")
+    if spoiler_week is not None:
+        games = games[(spoilers.game_weeks(league, games) <= spoiler_week)
+                      | (games["game_id"] == st.session_state.get("_game_id", _url.get("game")))]
     if league.has_weather:
         # Snow, rain, cold, heat, wind or a roof: narrows the Week and Game boxes.
         weather = st.multiselect(
@@ -202,56 +192,27 @@ with st.sidebar:
             if games.empty:
                 st.warning("No games this season in that weather.")
                 st.stop()
-    # A team's games, or a week's. A session with no game yet (no game in its
-    # URL) loads nothing until one is picked: the latest week's first game,
-    # the old default, could be the one the viewer is saving for later.
+    week_labels = list(dict.fromkeys(games["week_label"]))
+    # Default to the week and game last on screen (from the URL on a new
+    # session). A game's label changes when it goes from live to official,
+    # which starts the Game box over, so it reselects the game by id.
     _last_game = st.session_state.get("_game_id", _url.get("game"))
-    # Names where there's room (pickers, scoreboard, boxscore); other tables keep abbreviations.
-    _names = league.team_names(season, stamp)
-    _teams = sorted(set(games["home_team"].dropna()) | set(games["away_team"].dropna()),
-                    key=lambda t: _names.get(t, t))
-    if "_team_pick" not in st.session_state:
-        st.session_state["_team_pick"] = _url.get("team")
-    if st.session_state["_team_pick"] not in _teams:
-        st.session_state["_team_pick"] = None
-    team = st.selectbox("Team", _teams, index=None, key="_team_pick", placeholder="Any team",
-                        format_func=lambda t: _names.get(t, t),
-                        help="Lists one team's games. Clear it to pick by week.")
-    if team:
-        games = games[(games["home_team"] == team) | (games["away_team"] == team)]
-        # Shown for every team, so whether it's there gives nothing away.
-        if not st.toggle("Show later games", key="_show_later",
-                         help="The postseason (college: conference title games too) is left off "
-                              "the list: that a team plays one gives away how its season went."):
-            games = games[~_later_games(league, season, games) | (games["game_id"] == _last_game)]
-        _labels = (games["week_label"] + " · " + games["label"]).tolist()
-    else:
-        week_labels = list(dict.fromkeys(games["week_label"]))
-        # Default to the week of the game last on screen (from the URL on a
-        # new session). A game's label changes when it goes from live to
-        # official, which starts the Game box over, so it reselects the game by id.
-        _last_row = games[games["game_id"] == _last_game]
-        week = st.selectbox("Week", week_labels, placeholder="Choose a week",
-                            index=week_labels.index(_last_row["week_label"].iloc[0])
-                            if not _last_row.empty else None)
-        games = games[games["week_label"] == week]
-        if league.group_label and week is not None:
-            # College has 50+ games a Saturday: narrow by conference.
-            groups = sorted({g for gs in games["groups"] for g in gs if isinstance(g, str) and g})
-            group = st.selectbox(league.group_label, ["All"] + groups)
-            if group != "All":
-                games = games[games["groups"].apply(lambda gs: group in gs)]
-        _labels = games["label"].tolist()
+    _last_row = games[games["game_id"] == _last_game]
+    week = st.selectbox("Week", week_labels,
+                        index=week_labels.index(_last_row["week_label"].iloc[0])
+                        if not _last_row.empty else len(week_labels) - 1)
+    games = games[games["week_label"] == week]
+    if league.group_label:
+        # College has 50+ games a Saturday: narrow by conference.
+        groups = sorted({g for gs in games["groups"] for g in gs if isinstance(g, str) and g})
+        group = st.selectbox(league.group_label, ["All"] + groups)
+        if group != "All":
+            games = games[games["groups"].apply(lambda gs: group in gs)]
     _game_ids = games["game_id"].tolist()
-    game_label = st.selectbox("Game", _labels, placeholder="Choose a game",
+    game_label = st.selectbox("Game", games["label"].tolist(),
                               index=_game_ids.index(_last_game)
-                              if _last_game in _game_ids else None)
-    if game_label is None:
-        _landing.info("**Pick your game** in the sidebar (on a phone, the **»** at the top "
-                      "left): a team to see its games, or a week. Nothing loads until you "
-                      "do, so no score shows before you've chosen what to watch.")
-        st.stop()
-    game_row = games.iloc[_labels.index(game_label)]
+                              if _last_game in _game_ids else 0)
+    game_row = games.loc[games["label"] == game_label].iloc[0]
     game_id = game_row["game_id"]
     st.session_state["_game_id"] = game_id
     source = game_row["source"]
@@ -274,6 +235,8 @@ with st.sidebar:
     timeline = play_timeline(pbp_game)
     last_idx = len(pbp_game) - 1
     team_colors, team_logos, team_nicks = league.team_meta(season, stamp)
+    # Names where there's room (scoreboard, boxscore); other tables keep abbreviations.
+    _names = league.team_names(season, stamp)
 
     st.divider()
     st.subheader("Your viewing")
@@ -397,10 +360,14 @@ with st.sidebar:
                                     help="Show yards/EPA only — descriptions can foreshadow what's about to happen on screen.")
     hide_leaders = st.checkbox("Hide player leaders", value="leaders" in _shielded,
                                help="A QB suddenly at 4 TDs hints something just happened.")
-    hide_ticker = st.checkbox("Hide other games' scores", value="ticker" in _shielded,
-                              help="The ticker of the league's other live games above the "
-                                   "score, with recent finals. The game you're watching is "
-                                   "never in it. Hidden unless you turn it on.")
+    if spoiler_week is None:
+        hide_ticker = st.checkbox("Hide other games' scores", value="ticker" in _shielded,
+                                  help="The ticker of the league's other live games above the "
+                                       "score, with recent finals. The game you're watching is "
+                                       "never in it. Hidden unless you turn it on.")
+    else:  # the ticker's games are the latest ones, past the line
+        hide_ticker = st.checkbox("Hide other games' scores", value=True, disabled=True,
+                                  help="Always hidden while Hide results from is set.")
     blur_until_ready = st.checkbox("Blur everything until I click 'Reveal'",
                                    value="blur" in _shielded)
     st.caption("These settings are kept in the page's link: bookmark it to keep them.")
@@ -527,10 +494,10 @@ def _save_url() -> None:
     browser."""
     params = {"league": league_name, "season": str(season), "game": str(game_id),
               "margin": str(safety_margin), "area": st.session_state["_area"]}
-    if team:
-        params["team"] = team
     _on = (hide_wp, hide_descriptions, hide_leaders, hide_ticker, blur_until_ready)
     params["hide"] = ",".join(n for n, on in zip(SHIELDS, _on) if on) or "none"
+    if spoiler_week is not None:
+        params["upto"] = str(spoiler_week)
     if follow_live:
         params |= {"follow": "1", "delay": str(live_delay)}
     else:

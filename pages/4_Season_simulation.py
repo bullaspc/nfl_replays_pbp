@@ -27,6 +27,7 @@ import fresh  # reload modules a hot update left stale, before importing from th
 fresh.reload_stale()
 import cfp_sim
 import leagues
+import spoilers
 import season_sim as sim
 from replay_core import FRANCHISE_MOVES, SEASON_MIN_PLAYS, season_qualified
 from views import (bracket_html, mobile_css, prob_text, section_nav, stat_table, style_seed_odds,
@@ -86,11 +87,19 @@ post_left = bool(sched.loc[sched["game_type"] != "REG", "result"].isna().any()) 
     sched["game_type"] == "SB").any()
 options = ([None] if games_left or post_left else []) + reg_weeks
 with st.sidebar:
+    # The spoiler line: start from it at the latest (its postseason weeks too:
+    # the playoff games before it count), never Now, and don't show what happened.
+    spoiler_week = spoilers.picker(league, season, league.stamp(), "sim")
+if spoiler_week is not None:
+    post_weeks = sorted(int(w) for w in sched.loc[sched["game_type"] != "REG", "week"].unique())
+    options = [w for w in reg_weeks + post_weeks if w <= spoiler_week] or reg_weeks[:1]
+with st.sidebar:
     # The current season starts from now; a finished one from mid-season, to
-    # set the runs against what happened.
-    default = 0 if options[0] is None else options.index(reg_weeks[len(reg_weeks) // 2])
+    # set the runs against what happened; with a spoiler line, from the line.
+    default = (len(options) - 1 if spoiler_week is not None else
+               0 if options[0] is None else options.index(reg_weeks[len(reg_weeks) // 2]))
     as_of = st.selectbox("Simulate from", options, index=default, format_func=_week_label,
-                         key=f"_sim_from_{season}",
+                         key=f"_sim_from_{season}_{spoiler_week}",
                          help="Now: every game played so far counts. Start of week k: only the "
                               "games before week k count, with that week's injury reports, as "
                               "they were known then.")
@@ -163,7 +172,8 @@ def nm(team: str) -> str:
 
 
 teams_df = sim.team_table(res, level)
-final = sim.final_standings(sched, leagues.load_team_divisions()) if as_of is not None else None
+final = (sim.final_standings(sched, leagues.load_team_divisions())
+         if as_of is not None and spoiler_week is None else None)
 avail = league.availability(season)
 
 # ---------- Header ----------

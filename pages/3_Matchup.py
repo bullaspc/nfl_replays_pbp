@@ -21,6 +21,7 @@ fresh.reload_stale()
 import formation
 import game_summary
 import leagues
+import spoilers
 from rosters import load_roster, roster_groups, roster_table
 from replay_core import (EDGE_EVEN, LIKELY_OUT, LINEUP_EFFECTS, LINEUP_SHOWN, MATCHUP_LEADERS,
                          HEAVY_BOX, PLAYER_MIN_PLAYS, matchup_chart_stats, matchup_stats,
@@ -124,6 +125,21 @@ reg_weeks = sorted(int(w) for w in pbp_all.loc[~pbp_all["postseason"], "week"].d
 has_post = bool(pbp_all["postseason"].any())
 with st.sidebar:
     st.subheader("Season numbers")
+    # The spoiler line: only the weeks before it, and the postseason only once
+    # all of it is before it (it isn't picked by week).
+    spoiler_week = spoilers.picker(league, season, stamp, "matchup")
+if spoiler_week is not None:
+    reg_weeks = [w for w in reg_weeks if w < spoiler_week]
+    has_post = has_post and not (spoilers.pbp_weeks(league, pbp_all[pbp_all["postseason"]])
+                                 >= spoiler_week).any()
+    if not reg_weeks and not has_post:
+        st.title(f"🆚 {nm(game['away_team'])} @ {nm(game['home_team'])}")
+        st.info(f"No games before {spoilers.label(league, season, stamp, spoiler_week)} "
+                "(Hide results from) to build the season numbers on.")
+        st.stop()
+# Any postseason games played so far count too, unless past the spoiler line.
+part = "Both" if has_post else "Regular season"
+with st.sidebar:
     adjust = st.radio("Stats", list(leagues.SEASON_ADJUST), index=1, horizontal=True,
                       key="_mu_adjust",
                       help="Opponent-adjusted: each offense's numbers less the average strength "
@@ -143,8 +159,7 @@ with st.sidebar:
 play_filter = PlayFilter((), garbage, None)
 
 with st.spinner("Computing season stats…"):
-    # "Both": any postseason games played so far count too.
-    tables = leagues.season_tables(league, season, stamp, weeks, "Both", adjust, play_filter)
+    tables = leagues.season_tables(league, season, stamp, weeks, part, adjust, play_filter)
 off_table = season_qualified(tables["offense"], SEASON_MIN_PLAYS)
 def_table = season_qualified(tables["defense"], SEASON_MIN_PLAYS)
 away, home = game["away_team"], game["home_team"]
@@ -161,7 +176,7 @@ tint_note = f"orange for {nm(away)}, blue for {nm(home)}"
 # The college feed has no QB hits (its QB Hit % would only repeat Sack %)
 # and no completion model (CPOE).
 rows = matchup_stats(off_table, tables["missing"])
-sel_plays = leagues.season_plays(league, season, stamp, weeks, "Both", play_filter)
+sel_plays = leagues.season_plays(league, season, stamp, weeks, part, play_filter)
 # Ranked among the same teams as the main tables.
 sit_off = tables["situational_team"][tables["situational_team"].index.isin(off_table.index)]
 sit_def = tables["situational_defense"][tables["situational_defense"].index.isin(def_table.index)]
@@ -182,24 +197,27 @@ sel_note += " · opponent-adjusted" if leagues.SEASON_ADJUST[adjust] else " · a
 # names the season tables use (for the Key players badges).
 avail = league.availability(season)
 game_week = int(game["week"])
+# Past the spoiler line, the line week's own report (filed before its games):
+# a later one tells of the injuries in them.
+report_week = game_week if spoiler_week is None else min(game_week, spoiler_week)
 player_ids = leagues.season_player_ids(league, season, stamp)
 reports, report_units, statuses = {}, {}, {}
 for team in (away, home):
-    reports[team] = injury_report(avail.injuries, team, game_week, team_snaps(avail.snaps, team),
+    reports[team] = injury_report(avail.injuries, team, report_week, team_snaps(avail.snaps, team),
                                   avail.starters)
     report_units[team] = availability_summary(reports[team])
     statuses[team] = status_by_name(reports[team], team, player_ids, avail.short_names)
-injury_note = (f"the week {game_week} reports, as of {avail.as_of or 'the latest build'}"
+injury_note = (f"the week {report_week} reports, as of {avail.as_of or 'the latest build'}"
                if not avail.injuries.empty else "")
 
 # How each lineup differs from the one behind its season numbers (its games in
 # this selection): the week's report and roster, so also players on a reserve
 # list, who drop off the injury report, and starters coming back.
-_games = leagues.season_plays(league, season, stamp, weeks, "Both")
+_games = leagues.season_plays(league, season, stamp, weeks, part)
 lineups, lineup_net = {}, {}
 for team in (away, home):
     _ids = _games.loc[(_games["home_team"] == team) | (_games["away_team"] == team), "game_id"].unique()
-    lineups[team] = lineup_change(avail.snaps, avail.injuries, avail.roster, team, game_week, _ids)
+    lineups[team] = lineup_change(avail.snaps, avail.injuries, avail.roster, team, report_week, _ids)
     lineup_net[team] = lineup_groups(lineups[team])
 # Proj. moved by the players gone (replay_core.LINEUP_EFFECTS), where there are
 # snap counts and injury reports to tell who they are.
@@ -268,7 +286,14 @@ st.caption(f"Season numbers: {sel_note} · places among the {n_teams} teams with
 # One row of links to the sections, sticky under Streamlit's header: the
 # page runs about a dozen phone screens.
 # Each team's latest depth chart (NFL 2025 on), for the Formation section.
-depth_chart = formation.load_depth_chart(season) if avail.source else pd.DataFrame()
+# With a spoiler line, the last one from before the line week's first game.
+_line_day = None
+if spoiler_week is not None:
+    _g = league.games(season, stamp)
+    _line_dates = _g.loc[spoilers.game_weeks(league, _g) >= spoiler_week, "game_date"].dropna()
+    _line_day = str(_line_dates.min())[:10] if len(_line_dates) else None
+depth_chart = (formation.load_depth_chart(season, before=_line_day) if avail.source
+               else pd.DataFrame())
 section_nav([("Preview", "preview"), ("Availability", "availability")]
             + ([("Formation", "formation")] if not depth_chart.empty else [])
             + [("Matchups", "matchups")]
@@ -371,7 +396,8 @@ elif avail.injuries.empty:
 else:
     for col, team in zip(st.columns(2), (away, home)):
         with col:
-            st.markdown(f"**{nm(team)}** · week {game_week} injury report")
+            st.markdown(f"**{nm(team)}** · week {report_week} injury report"
+                        + (" (before the spoiler line)" if report_week != game_week else ""))
             if reports[team].empty:
                 st.caption("Not filed yet: teams file the first one about three days before the game.")
             else:
@@ -412,8 +438,12 @@ else:
 # players the week's report or roster rules out replaced by their backups.
 if not depth_chart.empty:
     st.subheader("Formation", anchor="formation")
-    formation.section(depth_chart, avail, season, away, home, game_week, nm, tints,
-                      formation.load_personnel(season), "_mu_form")
+    _before_line = {} if spoiler_week is None else dict(
+        chart_note="last pre-line", snaps_note="before the spoiler line",
+        snap_games={t: _games.loc[(_games["home_team"] == t) | (_games["away_team"] == t),
+                                  "game_id"].unique() for t in (away, home)})
+    formation.section(depth_chart, avail, season, away, home, report_week, nm, tints,
+                      formation.load_personnel(season), "_mu_form", **_before_line)
 
 # ---------- Matchups ----------
 st.subheader("Matchups", anchor="matchups")
