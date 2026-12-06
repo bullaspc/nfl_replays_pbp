@@ -41,7 +41,7 @@ from replay_core import (
     run_tendencies, scoring_timeline, game_over, play_splits, series_success, situational_success_rate, stat_percentiles, team_stats, top_defenders, top_players, top_plays, top_plays_wpa, TOP_PLAY_MODES, special_teams_box, kick_log, top_kickers, top_punters, with_class_year, with_draft, wp_crossings,
     FG_RANGE, HURRY_PLAY_SECS, HURRY_RUNOFF_SECS, HURRY_STOP_SHARE, NET_PUNT, RUN_SECS, SCENARIO_SECS, first_downs_to_kneel, fmt_clock, next_snap, scores_needed,
     clock_stops, plays_left, snap_wp_state, three_and_out, timeouts_left,
-    PASS_MARGIN_BINS, PASS_PHASES, PASS_STOP_SHARE, after_three_and_out, pass_phase, pass_rate, runoff_secs,
+    PASS_MARGIN_BINS, PASS_PHASES, PASS_STOP_SHARE, after_three_and_out, call_outcomes, pass_phase, pass_rate, runoff_secs,
     FOURTH_OPTIONS, FOURTH_TOSS_UP, fourth_down_calls, fourth_down_summary, fourth_down_table, fourth_choice_table, fourth_situations,
     snap_fourth_situation, coach_lean_label, coach_probs, kick_options, coach_table, _zone, last_play,
     coach_picks, coach_pick_label,
@@ -1005,6 +1005,10 @@ if _area == "Game":
         # The call teams make here: a trailing offense throws more, the later it gets.
         _down, _dist = (1, 10.0) if _snap.kickoff else (_snap.down, _snap.ydstogo)
         _p = pass_rate(_pass_rates, _down, _dist, _lead, _snap.qtr, _h)
+        _out = call_outcomes(_pass_rates, _down, _dist, _lead, _snap.qtr, _h)
+        _out_md = (None if _out is None else
+                   f"Pass: **{_out['pass_epa']:+.2f}** EPA/play · **{_out['pass_sr']:.0%}** SR"
+                   f" &nbsp;|&nbsp; Run: **{_out['run_epa']:+.2f}** EPA/play · **{_out['run_sr']:.0%}** SR")
         # On 4th down (and the half's last play, any down) the call is go, kick or
         # punt first: the coach model's chances, the team's coach where it has
         # him, with going split into pass and run at the table's rate.
@@ -1036,6 +1040,8 @@ if _area == "Game":
             st.markdown("Play call: " + " · ".join((f"**{k} {v:.0%}**" if i == 0 else f"{k} {v:.0%}")
                                                     for i, (k, v) in enumerate(_top)))
             st.markdown(call_bar_html(_shares), unsafe_allow_html=True)
+            if _out_md:
+                st.markdown(_out_md)
             st.caption((f"How often FBS teams go for it, kick or punt in spots like this (distance, field "
                         f"position, score and clock, {_ch_c['fit']['seasons'][0]}–{_ch_c['fit']['seasons'][1]})"
                         if _spot_only else
@@ -1045,18 +1051,24 @@ if _area == "Game":
                        + f"; going for it split by how often offenses pass on "
                        + f"{_down}{'st' if _down == 1 else 'nd' if _down == 2 else 'rd' if _down == 3 else 'th'} & "
                        + ("1–2" if _dist <= 2 else "3–6" if _dist <= 6 else "7–10" if _dist <= 10 else "11+")
-                       + f" ({_p:.0%}).")
+                       + f" ({_p:.0%})"
+                       + ("; EPA/play and success rate (EPA > 0) of passes and runs when teams go for it "
+                          "in spots like this." if _out_md else "."))
         elif _p is not None:
             _phase = PASS_PHASES[pass_phase(_snap.qtr, _h)]
             _dist_label = "1–2" if _dist <= 2 else "3–6" if _dist <= 6 else "7–10" if _dist <= 10 else "11+"
             st.markdown(f"Play call: **{_p:.0%} pass** · {1 - _p:.0%} run")
             st.markdown(call_bar_html({"Pass": _p, "Run": 1 - _p}), unsafe_allow_html=True)
+            if _out_md:
+                st.markdown(_out_md)
             st.caption(f"How often {league.name if league.key == 'NFL' else 'FBS'} offenses pass on "
                        f"{_down}{'st' if _down == 1 else 'nd' if _down == 2 else 'rd' if _down == 3 else 'th'} "
                        f"& {_dist_label}, {_margin_label(_lead)}, {_phase}"
                        + (" (after the kickoff)" if _snap.kickoff else "")
                        + (" when they go for it" if _down == 4 else "")
-                       + ": teams that trail throw more, the later it gets.")
+                       + ": teams that trail throw more, the later it gets."
+                       + (" Under the bar, what passes and runs gained there: EPA/play and success rate "
+                          "(EPA > 0)." if _out_md else ""))
 
         # 4th down coming up: what the win probability model says to do.
         if not hide_wp:
