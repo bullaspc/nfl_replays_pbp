@@ -4080,34 +4080,40 @@ def three_and_out(snap: Snap, rules: ClockRules, pass_rates: pd.DataFrame | None
     team throws, and an incomplete pass stops the clock); without a table,
     every down is a run. With `go_for_it`, the offense also runs a 4th down
     and turns it over on downs at the spot.
+    In field-goal range late in a half (`milks_for_kick()`) every down is a
+    run with the whole play clock used, and the kick comes even when the
+    clock would run out first (the offense's own timeout, the half's last play).
     Columns: Timeouts used and Timeouts left (expected), Ball back with
-    (expected seconds), Low / High (its 10th / 90th percentiles), Pass rate (the
+    (expected seconds), Low / High (its 10th / 90th percentiles), Kicked last
+    (the field goal is the half's last play), Pass rate (the
     downs' mean), Plays (about how many the other team can run then,
     `plays_left()`); plus the other team's state then for a win probability
     model (`wp_state`)."""
     if snap.half_secs is None or snap.down > 4:
         return pd.DataFrame()
     fg = snap.yardline_100 <= FG_RANGE and not go_for_it
+    # In range late in the 4th, it runs and uses the play clock to kick last.
+    milk = fg and milks_for_kick(snap)
     downs = max((5 if go_for_it else 4) - snap.down, 0)
-    calls = series_calls(snap, pass_rates, downs)
+    calls = [0.0] * downs if milk else series_calls(snap, pass_rates, downs)
     stop_probs = [p * PASS_STOP_SHARE + (1 - p) * RUN_STOP_SHARE for p in calls]
     margin = snap.score[snap.posteam] - snap.score[snap.defteam]
     two_min = rules.two_minute(snap.season) and snap.qtr in (2, 4)
     tos = snap.timeouts.get(snap.defteam) or 0
-    # A defense that leads doesn't stop the clock for the offense.
-    spend = 0 if margin < 0 else tos
+    # A defense still ahead after the kick doesn't stop the clock for the offense.
+    spend = 0 if margin + (3 if fg else 0) < 0 else tos
     plays = [RUN_SECS] * downs + ([] if go_for_it else [FG_SECS if fg else PUNT_SECS])
     probs = stop_probs + ([] if go_for_it else [1.0])   # a kick changes possession: the clock stops
     rows, seen = [], set()
     for k in range(spend, -1, -1):
         left, used, low, high = _expected_burn(snap.half_secs, snap.running, k, plays, two_min, probs,
-                                               runoff_secs(margin))
+                                               RUNOFF_SECS if milk else runoff_secs(margin))
         key = (round(left), round(used, 1))
         if key in seen:
             continue
         seen.add(key)
         back = int(round(tos - used))   # for the models, which read whole timeouts
-        if left <= 0:   # the clock runs out first: no kick
+        if left <= 0 and not milk:   # the clock runs out first: no kick
             yl, lead = 75.0, 0
         elif go_for_it:
             yl, lead = 100 - snap.yardline_100, 0
@@ -4117,11 +4123,43 @@ def three_and_out(snap: Snap, rules: ClockRules, pass_rates: pd.DataFrame | None
             yl = 80.0 if snap.yardline_100 - NET_PUNT < 20 else 100 - (snap.yardline_100 - NET_PUNT)
             lead = 0
         rows.append({"Timeouts used": used, "Ball back with": left, "Low": low, "High": high,
+                     "Kicked last": milk and left < 0.5,
                      "Timeouts left": tos - used, "Pass rate": float(np.mean(calls)) if calls else np.nan,
                      "Plays": plays_left(left, clock_stops(snap, snap.defteam, left, back, rules)),
                      **wp_state(snap, snap.defteam, left, back,
                                 snap.timeouts.get(snap.posteam), yl, -lead)})
     return pd.DataFrame(rows)
+
+
+def milks_for_kick(snap: Snap) -> bool:
+    """An offense in field-goal range late in a half runs the ball and lets
+    the play clock run, to kick with as little time left for the other team
+    as it can: in the 2nd quarter whatever the score, in the 4th when a field
+    goal ties or keeps it ahead."""
+    if snap.half_secs is None or snap.qtr not in (2, 4) or snap.kickoff or snap.down > 4:
+        return False
+    if snap.qtr == 4 and snap.score[snap.posteam] - snap.score[snap.defteam] < -3:
+        return False
+    return snap.yardline_100 <= FG_RANGE
+
+
+def first_downs_to_kick_last(snap: Snap, rules: ClockRules, max_first_downs: int = 3) -> int | None:
+    """How many more first downs an offense in field-goal range needs to run
+    the clock out and kick on the last play: running every down and using
+    the play clock, the defense spending all its timeouts, the kick snapped
+    on 4th down (its own timeout stops the clock for it). 0 if the downs it
+    has are enough; None if it would need more than `max_first_downs`."""
+    if snap.half_secs is None or snap.down > 4:
+        return None
+    two_min = rules.two_minute(snap.season) and snap.qtr in (2, 4)
+    tos = snap.timeouts.get(snap.defteam) or 0
+    for n in range(max_first_downs + 1):
+        # Runs to convert each first down (on 3rd down), then three more and the kick's snap.
+        runs = max(4 - snap.down, 0) if n == 0 else max(4 - snap.down, 1) + 3 * (n - 1) + 3
+        if _burn(snap.half_secs, snap.running, tos, [RUN_SECS] * runs + [0], two_min,
+                 runoff=RUNOFF_SECS)[0] <= 0:
+            return n
+    return None
 
 
 def after_three_and_out(snap: Snap, row: dict) -> Snap:

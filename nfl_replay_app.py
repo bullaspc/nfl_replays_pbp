@@ -39,7 +39,7 @@ from replay_core import (
     down_distance, drive_chart, drive_field_spots, explosive_plays, field_pos_label, filter_plays,
     HEAVY_BOX, PLAY_KINDS, CHART_SIDES, chart_rates, chart_view, game_ranks, PLAYER_MIN_PLAYS, TENDENCY_DOWNS, chart_table, has_air_yards, line_play_stats, pass_tendencies, period_label, play_timeline,
     run_tendencies, scoring_timeline, game_over, play_splits, series_success, situation_label, situational_success_rate, situational_table, stat_percentiles, team_stats, top_defenders, top_players, top_plays, top_plays_wpa, TOP_PLAY_MODES, special_teams_box, kick_log, top_kickers, top_punters, with_class_year, with_draft, wp_crossings,
-    FG_RANGE, HURRY_PLAY_SECS, HURRY_RUNOFF_SECS, HURRY_STOP_SHARE, NET_PUNT, RUN_SECS, SCENARIO_SECS, first_downs_to_kneel, fmt_clock, next_snap, scores_needed,
+    FG_RANGE, RUNOFF_SECS, first_downs_to_kick_last, milks_for_kick, HURRY_PLAY_SECS, HURRY_RUNOFF_SECS, HURRY_STOP_SHARE, NET_PUNT, RUN_SECS, SCENARIO_SECS, first_downs_to_kneel, fmt_clock, next_snap, scores_needed,
     clock_stops, plays_left, snap_wp_state, three_and_out, timeouts_left,
     PASS_MARGIN_BINS, PASS_PHASES, PASS_STOP_SHARE, after_three_and_out, pass_phase, pass_rate, runoff_secs,
     FOURTH_OPTIONS, FOURTH_TOSS_UP, fourth_down_calls, fourth_down_summary, fourth_down_table, fourth_choice_table, fourth_situations,
@@ -978,8 +978,8 @@ if _area == "Game":
 
 
     def _clock_range(r) -> str:
-        if r["Ball back with"] <= 0:
-            return "0:00, time runs out"
+        if r["Ball back with"] < 0.5:
+            return "0:00, the kick is the last play" if r.get("Kicked last") else "0:00, time runs out"
         out = fmt_clock(r["Ball back with"])
         if r["High"] - r["Low"] >= 5:
             out += f" ({fmt_clock(r['Low'])}–{fmt_clock(r['High'])})"
@@ -1156,6 +1156,10 @@ if _area == "Game":
         if _late:
             _end = "the half" if _snap.qtr == 2 else "the game"
             _notes = []
+            # In field-goal range, a team runs and uses the play clock to kick last (in the 4th, when a
+            # field goal ties or keeps it ahead).
+            _milk = milks_for_kick(_snap)
+            _n = None
             if _lead > 0:
                 _n = first_downs_to_kneel(_snap, league.clock)
                 if _n == 0:
@@ -1164,10 +1168,34 @@ if _area == "Game":
                     _notes.append(f"One more first down lets **{_P}** kneel out {_end}.")
                 elif _n is not None:
                     _notes.append(f"**{_P}** needs {_n} more first downs to kneel out {_end}.")
+            if _milk and _n != 0:
+                _m = first_downs_to_kick_last(_snap, league.clock)
+                _fgd = int(round(_snap.yardline_100)) + 17
+                _after = _lead + 3
+                if _snap.qtr == 2:
+                    _does = ("ties it" if _after == 0 else f"puts it up {_after}" if _after > 0
+                             else f"cuts it to {-_after}") + " at the half"
+                else:
+                    _does = "ties it" if _after == 0 else "wins it" if _lead <= 0 else f"puts it up {_after}"
+                _own_to = (_snap.timeouts.get(_P) or 0) > 0
+                _stop = ("calling its own timeout for the kick" if _own_to
+                         else "with no timeout left to stop the clock for the kick")
+                if _m is not None and (_n is None or _m < _n):
+                    _lead_in = (f"**{_P}** is in field-goal range (a {_fgd}-yard try, which {_does}): "
+                                "running the ball and using the play clock, ")
+                    if _m == 0:
+                        _notes.append(_lead_in + f"it can run the clock out on the downs it has and kick on "
+                                                 f"the last play ({_stop}), even with {_D} using every timeout.")
+                    elif _m == 1:
+                        _notes.append(_lead_in + "one more first down lets it run the clock out and kick on "
+                                                 f"the last play ({_stop}).")
+                    else:
+                        _notes.append(_lead_in + f"it needs {_m} more first downs to run the clock out and "
+                                                 "kick on the last play.")
             if _snap.qtr >= 4 and _lead != 0:
                 _trail = _D if _lead > 0 else _P
                 _notes.append(f"**{_trail}** trails by {abs(_lead)}: {scores_needed(abs(_lead))}.")
-            if _lead < 0:
+            if _lead < 0 and not _milk:
                 _tos_p = _snap.timeouts.get(_P) or 0
                 _stops = clock_stops(_snap, _P, _h, _tos_p, league.clock)
                 _notes.append(f"**{_P}** has {fmt_clock(_h)} and {_tos_p} timeout{'s' if _tos_p != 1 else ''}"
@@ -1189,14 +1217,17 @@ if _area == "Game":
             for _note in _notes:
                 st.markdown(f"- {_note}")
 
-            _tao = three_and_out(_snap, league.clock, _pass_rates) if _lead >= 0 else pd.DataFrame()
+            _tao = three_and_out(_snap, league.clock, _pass_rates) if _lead >= 0 or _milk else pd.DataFrame()
             if not _tao.empty:
                 _fg = _snap.yardline_100 <= FG_RANGE
                 _runs = max(4 - _snap.down, 0)
                 _kick = "kicks a field goal" if _fg else "punts"
                 _pr = _tao["Pass rate"].iloc[0]
                 _known = not pd.isna(_pr) and _pass_rates is not None
-                if _runs == 1:
+                if _milk and _runs:
+                    _how = (f"runs on its next {_runs} down{'s' if _runs > 1 else ''} without converting, "
+                            f"using the play clock, and {_kick}")
+                elif _runs == 1:
                     _how = (f"doesn't convert on {_snap.down}rd down"
                             + (f" (teams pass there {_pr:.0%} of the time at this score and clock)" if _known else "")
                             + f" and {_kick}")
@@ -1212,22 +1243,25 @@ if _area == "Game":
                     f"{_D} timeouts used": _tao["Timeouts used"].map(_fmt_timeouts),
                     "Clock left": _tao.apply(_clock_range, axis=1),
                     f"{_D} timeouts left": _tao["Timeouts left"].map(_fmt_timeouts),
-                    f"{_D} plays": _tao["Plays"].where(_tao["Ball back with"] > 0).map(
+                    f"{_D} plays": _tao["Plays"].where(_tao["Ball back with"] >= 0.5).map(
                         lambda v: "—" if pd.isna(v) else f"≈ {int(v)}"),
                 })
                 _wps = None if hide_wp else _scenario_wp(_tao.filter(like="_").to_dict("records"))
                 if _wps is not None:
                     # Time runs out before the kick: the game is decided (or goes
                     # to overtime); at the half there's nothing to show.
-                    _over = (_tao["Ball back with"] <= 0).to_numpy()
+                    _over = (_tao["Ball back with"] < 0.5).to_numpy()
                     _wps = [(None if _snap.qtr == 2 else 0.0 if _tao["_score_differential"].iloc[i] < 0 else 0.5)
                             if _over[i] else w for i, w in enumerate(_wps)]
                     _tbl[f"{_D} win probability"] = ["—" if w is None else f"{w:.0%}" for w in _wps]
                 stat_table(_tbl, hide_index=True)
-                _ro = runoff_secs(_lead)
+                _ro = RUNOFF_SECS if _milk else runoff_secs(_lead)
                 st.caption(f"≈ {_ro + RUN_SECS}s a snap with the clock running "
-                           f"({'a leading' if _lead > 0 else 'a tied'} offense's pace, NFL 2019–2025); "
-                           + (f"{PASS_STOP_SHARE:.0%} of passes and few runs stop the clock in a series "
+                           + ("(an offense in field-goal range running the ball and the play clock down, to "
+                              "kick last; if the clock would run out first, it stops it and kicks on the last "
+                              "play); " if _milk else
+                              f"({'a leading' if _lead > 0 else 'a tied'} offense's pace, NFL 2019–2025); ")
+                           + ("" if _milk else f"{PASS_STOP_SHARE:.0%} of passes and few runs stop the clock in a series "
                               "that doesn't convert (incomplete, out of bounds), so the clock is an "
                               "average, with the middle 80% of outcomes in brackets; "
                               if _pass_rates is not None else "every down a run; ")
