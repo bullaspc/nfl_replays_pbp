@@ -822,6 +822,19 @@ SR_SUBTOTALS = [
     ("Early · Total",  (1, 2), (0, 99)),
     ("Late · Total",   (3, 4), (0, 99)),
 ]
+
+
+def situation_label(down, togo) -> str | None:
+    """The `SR_SITUATIONS` row a down and distance fall in ("Early · Long"),
+    or None (no down)."""
+    if pd.isna(down) or pd.isna(togo):
+        return None
+    for label, downs, (d_min, d_max) in SR_SITUATIONS:
+        if down in downs and d_min <= max(togo, 1) <= d_max:
+            return label
+    return None
+
+
 SR_METRICS = ["Pass SR%", "Pass EPA/play", "Pass CPOE", "Rush SR%", "Rush EPA/play", "Rush RYOE"]
 
 
