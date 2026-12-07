@@ -3886,17 +3886,13 @@ def next_snap(revealed: pd.DataFrame, rules: ClockRules) -> Snap | None:
 # last 2:00 of the 4th, 2019-2025 NFL: 83-91% trailing, 71% tied, 11-20%
 # leading). tools/build_pass_rate_table.py fits it into models/pass_rate.csv,
 # one table per league. A cell is shrunk toward its down × distance × phase
-# rate (and that toward down × distance) by PASS_SHRINK plays. The table also
-# carries what those passes and runs gained there (`PASS_OUTCOMES`: EPA/play
-# and success rate, EPA > 0, of each call; real plays, no nullified snaps),
-# shrunk the same way among that call's plays.
+# rate (and that toward down × distance) by PASS_SHRINK plays.
 PASS_DIST_BINS = [0, 2, 6, 10, 99]                  # ydstogo: 1-2, 3-6, 7-10, 11+
 PASS_MARGIN_BINS = [-99, -9, -4, -1, 0, 3, 8, 99]   # down 9+, 4-8, 1-3, tied, up 1-3, 4-8, 9+
 PASS_PHASES = ["1st half", "last 2:00 of the 1st half", "3rd quarter", "4th, 15:00-10:00",
                "4th, 10:00-5:00", "4th, 5:00-2:00", "4th, last 2:00"]
 PASS_KEYS = ["down", "dist_bin", "margin_bin", "phase"]
 PASS_SHRINK = 30
-PASS_OUTCOMES = ["pass_epa", "pass_sr", "run_epa", "run_sr"]
 
 
 def pass_phase(qtr, half_secs) -> int:
@@ -3932,9 +3928,6 @@ def pass_calls(pbp: pd.DataFrame) -> pd.DataFrame:
     phase = [pass_phase(q, h) for q, h in zip(pbp["qtr"], half)]
     out = _pass_bins(pbp["down"], pbp["ydstogo"], margin, phase).set_index(pbp.index)
     out["pass"] = (pbp["play_type"] == "pass").astype(float)
-    if "epa" in pbp.columns:
-        out["epa"] = pbp["epa"].astype(float)
-        out["success"] = (out["epa"] > 0).astype(float).where(out["epa"].notna())
     keep = (pbp["play_type"].isin(["pass", "run"]) & pbp["down"].between(1, 4)
             & (pbp["qb_kneel"].fillna(0) != 1) & (pbp["qb_spike"].fillna(0) != 1))
     return out[keep].dropna(subset=PASS_KEYS)
@@ -3966,22 +3959,7 @@ def fit_pass_rate(pbp: pd.DataFrame) -> pd.DataFrame:
     t = level(["down", "dist_bin"], None)
     t = level(["down", "dist_bin", "phase"], t)
     t = level(PASS_KEYS, t)
-    t = t.rename(columns={"size": "plays"})[[*PASS_KEYS, "rate", "plays"]]
-    if "epa" not in calls.columns:
-        return t
-    # Each call's EPA/play and success rate, shrunk the same way among its own plays.
-    for call, flag in (("pass", 1.0), ("run", 0.0)):
-        sub = calls[(calls["pass"] == flag) & calls["epa"].notna()]
-        for col, name in (("epa", f"{call}_epa"), ("success", f"{call}_sr")):
-            prior = None
-            for keys in (["down", "dist_bin"], ["down", "dist_bin", "phase"], PASS_KEYS):
-                g = sub.groupby(keys)[col].agg(["sum", "size"]).reset_index()
-                u = grid[keys].drop_duplicates().merge(g, on=keys, how="left").fillna({"sum": 0, "size": 0})
-                base = sub[col].mean() if prior is None else u.merge(prior, on=prior_keys(prior), how="left")["_p"]
-                u["_p"] = (u["sum"] + PASS_SHRINK * base) / (u["size"] + PASS_SHRINK)
-                prior = u[[*keys, "_p"]]
-            t = t.merge(prior.rename(columns={"_p": name}), on=PASS_KEYS, how="left")
-    return t
+    return t.rename(columns={"size": "plays"})[[*PASS_KEYS, "rate", "plays"]]
 
 
 def pass_rate(table: pd.DataFrame | None, down, togo, margin, qtr, half_secs) -> float | None:
@@ -3993,20 +3971,6 @@ def pass_rate(table: pd.DataFrame | None, down, togo, margin, qtr, half_secs) ->
     key = _pass_bins([min(max(down, 1), 4)], [max(togo, 1)], [margin], [pass_phase(qtr, half_secs)])
     hit = key.merge(table, on=PASS_KEYS, how="left")["rate"]
     return None if hit.isna().all() else float(hit.iloc[0])
-
-
-def call_outcomes(table: pd.DataFrame | None, down, togo, margin, qtr, half_secs) -> dict | None:
-    """What passes and runs gained in this down, distance, score margin and
-    clock (`PASS_OUTCOMES`: EPA/play and success rate of each), from `table`
-    (fit_pass_rate()); None without one or with a table from before them."""
-    if (table is None or table.empty or pd.isna(down) or pd.isna(togo)
-            or not set(PASS_OUTCOMES) <= set(table.columns)):
-        return None
-    key = _pass_bins([min(max(down, 1), 4)], [max(togo, 1)], [margin], [pass_phase(qtr, half_secs)])
-    hit = key.merge(table, on=PASS_KEYS, how="left")
-    if hit[PASS_OUTCOMES].isna().any(axis=None):
-        return None
-    return {c: float(hit[c].iloc[0]) for c in PASS_OUTCOMES}
 
 
 def add_expected_pass(pbp: pd.DataFrame, table: pd.DataFrame) -> pd.Series:

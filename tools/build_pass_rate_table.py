@@ -1,8 +1,7 @@
 """
 Rebuild one league's rows of models/pass_rate.csv: how often offenses pass by
 down, distance, score margin and the clock (replay_core.fit_pass_rate()),
-with each call's EPA/play and success rate there (`PASS_OUTCOMES`), which Game
-management's three-and-out scenarios and next-snap call read.
+which Game management's three-and-out scenarios and next-snap call read.
 
     python tools/build_pass_rate_table.py NFL 2019 2025 [dir]
     python tools/build_pass_rate_table.py CFB 2023 2025
@@ -25,7 +24,7 @@ import replay_core as core  # noqa: E402
 OUT = Path(__file__).resolve().parent.parent / "models" / "pass_rate.csv"
 PBP_URL = "https://github.com/nflverse/nflverse-data/releases/download/pbp/play_by_play_{y}.parquet"
 COLS = ["game_id", "season", "home_team", "posteam", "qtr", "game_seconds_remaining", "down", "ydstogo",
-        "play_type", "qb_kneel", "qb_spike", "total_home_score", "total_away_score", "epa"]
+        "play_type", "qb_kneel", "qb_spike", "total_home_score", "total_away_score"]
 
 
 def read(league: str, season: int, local: str | None) -> pd.DataFrame:
@@ -68,9 +67,9 @@ def main(league: str, first: int, last: int, local: str | None = None) -> None:
         print(f"  {y} left out: {scores(held, core.fit_pass_rate(rest), coarse(rest))}")
     old = pd.read_csv(OUT) if OUT.exists() else pd.DataFrame(columns=["league"])
     out = pd.concat([old[old["league"] != league], table.assign(league=league)], ignore_index=True)
-    out[["rate", *core.PASS_OUTCOMES]] = out[["rate", *core.PASS_OUTCOMES]].round(4)
+    out["rate"] = out["rate"].round(4)
     out[[*core.PASS_KEYS, "plays"]] = out[[*core.PASS_KEYS, "plays"]].astype(int)
-    out[["league", *core.PASS_KEYS, "rate", "plays", *core.PASS_OUTCOMES]].sort_values(
+    out[["league", *core.PASS_KEYS, "rate", "plays"]].sort_values(
         ["league", *core.PASS_KEYS]).to_csv(OUT, index=False)
     print(f"wrote {OUT}")
 
