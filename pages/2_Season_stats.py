@@ -26,7 +26,7 @@ from replay_core import (
     PLAYER_MIN_PLAYS, PLAYER_VOLUME_COL, FG_BANDS, KICK_GLOSSARY, KICK_MIN_PER_GAME, KICK_RATE_COLS,
     KICK_VOLUME_COL, PUNT_GLOSSARY, PUNT_TOUCHBACK_YDS,
     OT_QTR, SEASON_MIN_PLAYS, SHRINK_GAMES, SR_SITUATIONS, STUFF_MAX_YDS, TENDENCY_DOWNS, VENUES, NO_FILTER, PlayFilter, WEATHER, weather_games, FREEZING_F, HOT_F, WINDY_MPH,
-    availability_summary, has_air_yards, injury_report, team_snaps, venue_plays, weekly_snaps,
+    availability_summary, by_roles, has_air_yards, injury_report, snap_roles, team_snaps, venue_plays, weekly_snaps,
     pass_tendencies, run_tendencies, season_lower_is_better, season_player_distributions,
     season_qualified, season_rank_label, season_ranks, situational_distributions_from,
     situational_table, team_chart_games, team_chart_summary, team_schedule, with_class_year, with_draft,
@@ -688,9 +688,17 @@ with tab_team:
         if snaps.empty:
             st.caption("No snap counts for these games yet.")
         else:
+            roles = st.pills("Roles", snap_roles(snaps), selection_mode="multi", key="_ss_snap_roles",
+                             help="Show only these position groups, in the totals and by week. "
+                                  "None picked: every player.")
+            shown_snaps = by_roles(snaps, roles)
             for label, title in (("Off", "Offense"), ("Def", "Defense"), ("ST", "Special teams")):
+                if not (shown_snaps[label] > 0).any():
+                    continue
                 st.markdown(f"*{title}*")
-                stat_table(style_snap_table(snaps, label), hide_index=True)
+                stat_table(style_snap_table(shown_snaps, label), hide_index=True)
+            if not (shown_snaps[["Off", "Def", "ST"]] > 0).any().any():
+                st.caption("No snaps for these roles.")
             st.caption(f"Each player's snaps over the {counted} of {team_name}'s {len(game_ids)} selected "
                        "games PFR has counted so far, and his share of the team's offensive, "
                        "defensive and special-teams snaps in them. Whole games: the quarter, "
@@ -699,9 +707,9 @@ with tab_team:
                 _phases = {"Off": "Offense", "Def": "Defense", "ST": "Special teams"}
                 wk_phase = st.radio("Phase", list(_phases), format_func=_phases.get, horizontal=True,
                                     key="_ss_snap_phase", label_visibility="collapsed")
-                weekly = weekly_snaps(avail.snaps, team, wk_phase, game_ids)
+                weekly = by_roles(weekly_snaps(avail.snaps, team, wk_phase, game_ids), roles)
                 if weekly.empty:
-                    st.caption("No snaps in this phase.")
+                    st.caption("No snaps in this phase" + (" for these roles." if roles else "."))
                 else:
                     stat_table(style_weekly_snaps(weekly), hide_index=True)
                 st.caption("Each player's share of the team's snaps in each selected game PFR has "

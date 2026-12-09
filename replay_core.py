@@ -3111,6 +3111,21 @@ def weekly_snaps(snaps: pd.DataFrame, team: str, phase: str, games=None) -> pd.D
     return out.reset_index(drop=True)
 
 
+def snap_roles(df: pd.DataFrame) -> list[str]:
+    """The units (`UNITS`, in `UNIT_ORDER`) of the players in a `team_snaps()`
+    or `weekly_snaps()` table: the Snap counts' role filter's options."""
+    have = set(df["Pos"].map(UNITS).dropna()) if "Pos" in df else set()
+    return [u for u in UNIT_ORDER if u in have]
+
+
+def by_roles(df: pd.DataFrame, roles) -> pd.DataFrame:
+    """The rows of a snap table whose position is in one of `roles` (units of
+    `UNITS`); every row when none is picked."""
+    if not roles:
+        return df
+    return df[df["Pos"].map(UNITS).isin(set(roles))]
+
+
 def _snap_label(row) -> tuple[float, str]:
     """A player's share in the phase he plays most: (0.89, "89% O")."""
     shares = {"O": row.get("Off %"), "D": row.get("Def %"), "ST": row.get("ST %")}
