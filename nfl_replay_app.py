@@ -34,6 +34,7 @@ import records
 import replay_core as core
 import scoreboard
 import spoilers
+import welcome
 from replay_core import (
     EXPLOSIVE_RUN_YDS, GAME_SECONDS, LINE_LOWER_IS_BETTER, boxscore, cursor_anchor, cursor_from_anchor, cursor_from_elapsed,
     down_distance, drive_chart, drive_field_spots, explosive_plays, field_pos_label, filter_plays,
@@ -95,6 +96,13 @@ def _setting(name: str) -> str | None:
 if "_url" not in st.session_state:
     st.session_state["_url"] = st.query_params.to_dict()
     st.session_state["_url_restore"] = True
+    # A first visit gets the welcome (welcome.py): no setup in the link, no
+    # other page opened this session (each one's spoiler picker sets
+    # `_spoiler`), and no cookie from an earlier visit.
+    if (not {"league", "season", "game"} & set(st.session_state["_url"])
+            and "_spoiler" not in st.session_state
+            and welcome.COOKIE not in st.context.cookies):
+        st.session_state["_welcome"] = "first"
 _url = st.session_state["_url"]
 
 
@@ -164,6 +172,21 @@ with st.sidebar:
     season = int(st.number_input("Season", min_value=league.first_season,
                                  max_value=2026, step=1,
                                  value=_url_int("season", 2026, league.first_season, 2026)))
+
+# The welcome asks how the app will be used and sets it up. On a first visit
+# nothing is loaded behind it yet; reopened from the sidebar ("again") the page
+# stays drawn behind it. Kept open on every run until it's answered or closed.
+# Once shown, the browser keeps a cookie, so a later visit with a bare link
+# skips it (set here: an answer can go straight to another page).
+if st.session_state.get("_welcome"):
+    if welcome.COOKIE not in st.context.cookies:
+        with st.sidebar:
+            welcome.remember()
+    welcome.show(_url, season)
+    if st.session_state["_welcome"] == "first":
+        st.stop()
+
+with st.sidebar:
     stamp = league.stamp()
     with st.spinner("Loading play-by-play..."):
         try:
@@ -370,6 +393,9 @@ with st.sidebar:
     blur_until_ready = st.checkbox("Blur everything until I click 'Reveal'",
                                    value="blur" in _shielded)
     st.caption("These settings are kept in the page's link: bookmark it to keep them.")
+    st.button("👋 Show the welcome again", type="tertiary",
+              on_click=lambda: st.session_state.update(_welcome="again"),
+              help="How do you want to use the app? Pick again and it's set up for you.")
 
 # Full game was just checked: confirm before revealing anything (the checkbox
 # stays off until then, so this run still shows the replay).
@@ -755,7 +781,7 @@ def _ask_follow_live() -> None:
 # already names this game (it was answered there), nor when it's already on.
 _asked = st.session_state.setdefault("_live_asked", set())
 if (live_open and not follow_live and not full_game and not _full_asking
-        and game_id not in _asked):
+        and not st.session_state.get("_welcome") and game_id not in _asked):
     _asked.add(game_id)
     if _url.get("game") != game_id:
         _ask_follow_live()

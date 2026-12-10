@@ -17,7 +17,8 @@ import sys
 
 # The app's modules, each after the ones it imports.
 ORDER = ["replay_core", "season_sim", "cfp_sim", "live_feed", "cfb_feed", "scoreboard", "nflfastr_models",
-         "season_store", "leagues", "spoilers", "records", "game_summary", "rosters", "formation", "views", "college_sim_view"]
+         "season_store", "leagues", "spoilers", "records", "game_summary", "rosters", "formation", "views", "college_sim_view",
+         "welcome"]
 # (module, mtime, size) already reloaded, so a .pyc that can't be rewritten
 # doesn't reload the module on every run.
 _reloaded: set[tuple[str, int, int]] = set()
