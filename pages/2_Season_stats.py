@@ -20,7 +20,7 @@ fresh.reload_stale()
 import leagues
 import spoilers
 from rosters import load_roster, roster_groups, roster_table
-from replay_core import (
+from replay_core import (FRANCHISE_MOVES, 
     ADJUST_MAX_PASSES, CHART_ROWS, CLASS_COL, COMPARE_ABS_FULL, COMPARE_FULL_PCT, COMPARE_MODES, PLAYER_LOWER_IS_BETTER, EXPLOSIVE_RUN_YDS, HEAVY_BOX, LINE_ROWS, NGS_CHART_COLS, NGS_COLS, NGS_GLOSSARY,
     NGS_RATE_COLS, PLAYER_GLOSSARY, SCATTER_HIGHER_IS_BETTER, SCATTER_LOWER_IS_BETTER,
     PLAYER_MIN_PLAYS, PLAYER_VOLUME_COL, FG_BANDS, KICK_GLOSSARY, KICK_MIN_PER_GAME, KICK_RATE_COLS,
@@ -97,8 +97,20 @@ with st.sidebar:
                                       key="_ss_league")]
     season = int(st.number_input("Season", min_value=league.first_season,
                                  max_value=LATEST_SEASON, value=LATEST_SEASON, key="_ss_season"))
+    # More seasons (NFL): the Teams and Players tables list their rows too,
+    # with a Season column. Earlier ones only: they're finished, no spoilers.
+    more_seasons = []
+    if isinstance(league, leagues.NFLLeague) and season > league.first_season:
+        more_seasons = sorted(st.multiselect(
+            "Add seasons", list(range(season - 1, league.first_season - 1, -1)),
+            max_selections=3, placeholder="Earlier seasons", key=f"_ss_more_{season}",
+            help="The Teams and Players tables add these seasons' rows, with a Season column, "
+                 "each over the same selection (games, week numbers, situation, venue, Raw / "
+                 "adjusted) and colored within its own season. The Team tab stays on the "
+                 "season above."), reverse=True)
 
-st.title(f"📊 {league.name} Season Stats · {season}")
+st.title(f"📊 {league.name} Season Stats · {season}"
+         + "".join(f", {y}" for y in more_seasons))
 _title_note = st.empty()  # filled once the spoiler line is known (sidebar, below)
 
 stamp = league.stamp()
@@ -321,6 +333,58 @@ def _teams_compare(table, side: str, side_label: str, options: list[str], sort_b
                  "STL → LA)." + (" For a defense, less allowed is better." if side == "defteam" else ""))
 
 
+# ---------- More seasons in the tables ----------
+_MOVED_TO = {old: new for new, old in FRANCHISE_MOVES.items()}  # OAK → LV, …
+more_tables = _earlier_tables(more_seasons) if more_seasons else {}
+multi = bool(more_tables)
+
+
+def _current_team(team: str) -> str:
+    """A team's abbreviation now (a moved franchise's old one mapped)."""
+    return _MOVED_TO.get(team, team)
+
+
+def _teams_multi(which: str, side: str, cols: list[str], sort_by: str):
+    """The Teams tab's table over the season and `more_tables`: a row per
+    team and season (Team, Season, then `cols`), best first by `sort_by`'s
+    value, with each row's ranks within its own season."""
+    lower = season_lower_is_better(side)
+    frames, rank_frames = [], []
+    for y, full_y in [(season, team_tables[which]),
+                      *((y, season_qualified(t[which], min_team_plays))
+                        for y, t in more_tables.items())]:
+        keep = [t for t in full_y.index if _current_team(t) in shown_teams]
+        part_y = full_y.loc[keep, [c for c in cols if c in full_y.columns]].reindex(columns=cols)
+        ranks_y = season_ranks(full_y, lower).loc[keep]
+        lead = pd.DataFrame({"Team": [_nm(_current_team(t)) for t in keep], "Season": y},
+                            index=keep)
+        frames.append(pd.concat([lead, part_y], axis=1))
+        rank_frames.append(ranks_y)
+    table = pd.concat(frames, ignore_index=True)
+    ranks = pd.concat(rank_frames, ignore_index=True)
+    if sort_by in table.columns:
+        order = table[sort_by].sort_values(ascending=sort_by in lower, kind="stable",
+                                           na_position="last").index
+        table, ranks = table.loc[order].reset_index(drop=True), ranks.loc[order].reset_index(drop=True)
+    return table, ranks
+
+
+def _stacked(kind: str, base: pd.DataFrame, ngs_for=None) -> pd.DataFrame:
+    """A leaderboard's rows over the season (`base`) and `more_tables`, with
+    a Season column after Team; earlier seasons' teams filtered as the
+    season's are (moved franchises under their old abbreviation)."""
+    frames = []
+    for y, df in [(season, base), *((y, t.get(kind, pd.DataFrame())) for y, t in more_tables.items())]:
+        if df.empty:
+            continue
+        if ngs_for is not None and y != season:
+            df = ngs_for(y, df)
+        df = df[df["Team"].map(_current_team).isin(shown_teams)].copy()
+        df.insert(df.columns.get_loc("Team") + 1, "Season", y)
+        frames.append(df)
+    return pd.concat(frames, ignore_index=True) if frames else base
+
+
 tab_teams, tab_team, tab_players = st.tabs(["Teams", "Team", "Players"])
 
 # ---------- Teams ----------
@@ -350,7 +414,12 @@ with tab_teams:
         # Best first: by rank, so "lower is better" stats sort the right way.
         order = ranks.loc[full.index, sort_by].sort_values(ascending=False, kind="stable").index
         table = full.loc[[t for t in order if t in shown_teams], cols]
-        stat_table(style_season_table(table.rename(index=_nm), ranks.rename(index=_nm)))
+        if multi:
+            shown_multi, ranks_multi = _teams_multi(
+                "offense" if side == "posteam" else "defense", side, cols, sort_by)
+            stat_table(style_season_table(shown_multi, ranks_multi), hide_index=True, pin="Team")
+        else:
+            stat_table(style_season_table(table.rename(index=_nm), ranks.rename(index=_nm)))
         n_charted, n_games = tables["charted"]
         st.caption(
             f"{side_label} · {sel_note} · counts and yards are per game. Colors rank each team "
@@ -366,10 +435,13 @@ with tab_teams:
                if charting and view in ("Charting", "All") else "") + ". Sorted best first."
             + (" Adjusted for the " + ("offenses" if side == "defteam" else "defenses")
                + " faced; play counts, penalties and the charting's choices are as played."
-               if adjusted else ""))
+               if adjusted else "")
+            + (" Every picked season is listed, a row per team and season, sorted by the value; "
+               "colors rank each row among its own season's teams. Moved franchises are under "
+               "today's name." if multi else ""))
         if charting and view in ("Charting", "All"):
             st.caption(_charting_note(side, ftn, n_charted, n_games))
-        if CAN_COMPARE:
+        if CAN_COMPARE and not multi:
             _teams_compare(table, side, side_label, sortable, sort_by, view)
 
 # ---------- Team ----------
@@ -752,20 +824,22 @@ def _special_leaderboard(kind: str, c2, c3) -> None:
     """The Players tab's kicking or punting leaderboard: every kicker or
     punter over a minimum of field goal tries or punts, as played."""
     df = tables.get(kind, pd.DataFrame())
+    if multi:
+        df = _stacked(kind, df)
     if df.empty:
         st.info("No kicks in this selection." if kind == "kicking" else "No punts in this selection.")
         return
-    df = df[df["Team"].isin(shown_teams)]
+    df = df[df["Team"].map(_current_team).isin(shown_teams)]
     vol = KICK_VOLUME_COL[kind]
     default = max(1, round(KICK_MIN_PER_GAME[kind] * games_max * play_share))
     min_n = int(c2.number_input(f"Min {'FG tries' if kind == 'kicking' else 'punts'}",
                                 min_value=0, value=default, step=1,
                                 key=f"_ss_min_{kind}_{default}"))
-    numeric = [c for c in df.columns if c not in ("Player", "Team", CLASS_COL)
+    numeric = [c for c in df.columns if c not in ("Player", "Team", "Season", CLASS_COL)
                and pd.api.types.is_numeric_dtype(df[c])]
     first = "Pts" if kind == "kicking" else "Net"
     sort_by = c3.selectbox("Sort by", numeric, index=numeric.index(first), key=f"_ss_psort_{kind}")
-    base = tables[kind]
+    base = df if multi else tables[kind]
     qualified_all = base[base[vol] >= min_n]
     dists = {c: np.sort(qualified_all[c].dropna().to_numpy(float)) for c in KICK_RATE_COLS[kind]}
     df = df[df[vol] >= min_n]
@@ -778,7 +852,8 @@ def _special_leaderboard(kind: str, c2, c3) -> None:
                 "in this selection.")
         return
     stat_table(style_kicking_table(df, dists))
-    _player_compare(kind, df)
+    if not multi:
+        _player_compare(kind, df)
     glossary = KICK_GLOSSARY if kind == "kicking" else PUNT_GLOSSARY
     shown = [c for c in df.columns if c in glossary]
     st.caption(f"Season totals ({sel_note.replace(' · opponent-adjusted', '')}), as played: "
@@ -804,6 +879,8 @@ def _leaderboard(kind: str, c2, c3) -> None:
     ngs = nextgen.get(kind)
     if ngs is not None:
         df = with_nextgen(df, ngs, leagues.season_player_ids(league, season, stamp))
+    if multi:
+        df = _stacked(kind, df, _ngs_for(kind) if ngs is not None else None)
     has_ngs = any(c in df.columns for c in NGS_COLS.get(kind, []))
     if kind == "defenders":
         min_plays = None
@@ -817,7 +894,7 @@ def _leaderboard(kind: str, c2, c3) -> None:
     qualified = df  # every player over the minimum, for the passers chart
     # Next Gen Stats only the chart plots stay out of the table.
     df = df.drop(columns=[c for c in NGS_CHART_COLS.get(kind, []) if c in df.columns])
-    numeric = [c for c in df.columns if c not in ("Player", "Team", CLASS_COL)]
+    numeric = [c for c in df.columns if c not in ("Player", "Team", "Season", CLASS_COL)]
     sort_by = c3.selectbox("Sort by", numeric,
                            index=numeric.index("Yds" if "Yds" in numeric else numeric[0]),
                            key=f"_ss_psort_{kind}")
@@ -827,7 +904,8 @@ def _leaderboard(kind: str, c2, c3) -> None:
     df.index = df.index + 1
     if kind == "defenders":
         stat_table(style_defense_table(df))
-        _player_compare(kind, df)
+        if not multi:
+            _player_compare(kind, df)
         if "Tackles" in df.columns and league.season_group_label == "Conference":
             st.caption("College tackles, TFLs and hurries come from the play text's stat-crew "
                        "notes, which only some games have, so season totals undercount.")
@@ -835,6 +913,8 @@ def _leaderboard(kind: str, c2, c3) -> None:
         base = tables[kind]
         if has_ngs:
             base = with_nextgen(base, ngs, leagues.season_player_ids(league, season, stamp))
+        if multi:
+            base = qualified  # every picked season's, already stacked
         dists = season_player_distributions({kind: base}, {kind: min_plays})
         stat_table(style_player_table(df, kind, dists, min_plays))
         st.caption(f"Season totals ({sel_note}); dropbacks include sacks. SR%, aDOT and "
@@ -844,10 +924,17 @@ def _leaderboard(kind: str, c2, c3) -> None:
                    + (" Yr is the class year on the season's roster." if class_years else "")
                    + (f" {draft_note(season)}." if draft_board else "")
                    + (" SR% and EPA/play are adjusted for the defenses each player's plays "
-                      "came against; counts and aDOT are as played." if adjusted else ""))
+                      "came against; counts and aDOT are as played." if adjusted else "")
+                   + (" Every picked season is listed, a row per player, team and season; "
+                      "colors rank among all of them." if multi else ""))
         if has_ngs:
             st.caption(_ngs_note(kind))
-        _player_compare(kind, df)
+        if multi:
+            # One point per player and season: the season in the name.
+            qualified = qualified.assign(
+                Player=qualified["Player"] + " '" + (qualified["Season"] % 100).map("{:02d}".format))
+        else:
+            _player_compare(kind, df)
         _player_scatter(kind, qualified, min_plays)
 
 
@@ -900,7 +987,7 @@ def _player_scatter(kind: str, qualified: pd.DataFrame, min_plays: int) -> None:
     (`player_scatter_figure`): the viewer picks the metric on each axis, the
     color and the size from the leaderboard's columns and its chart-only
     Next Gen Stats ones."""
-    metrics = [c for c in qualified.columns if c not in ("Player", "Team", CLASS_COL)
+    metrics = [c for c in qualified.columns if c not in ("Player", "Team", "Season", CLASS_COL)
                and pd.api.types.is_numeric_dtype(qualified[c]) and qualified[c].notna().any()]
     if len(qualified) < 3 or len(metrics) < 2:
         return
@@ -975,6 +1062,16 @@ def _ngs_note(kind: str) -> str:
 # Next Gen Stats for the leaderboards (NFL, 2016 on): whole games in the
 # selection's weeks, games and venue.
 nextgen = leagues.season_nextgen(league, season, stamp, weeks, part, venue)
+
+
+def _ngs_for(kind: str):
+    """Adds an earlier season's Next Gen Stats to its `kind` leaderboard."""
+    def add(y: int, df: pd.DataFrame) -> pd.DataFrame:
+        ngs_y = leagues.season_nextgen(league, y, stamp, weeks, part, venue).get(kind)
+        if ngs_y is None or df.empty:
+            return df
+        return with_nextgen(df, ngs_y, leagues.season_player_ids(league, y, stamp))
+    return add
 
 with tab_players:
     c1, c2, c3 = st.columns([3, 2, 2])

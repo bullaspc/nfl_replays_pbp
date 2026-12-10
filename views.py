@@ -386,7 +386,8 @@ def style_season_table(df: pd.DataFrame, ranks: pd.DataFrame):
     as columns): formatted as Team stats and Line play are, every cell
     colored by its rank among the table's teams (`ranks`, 0–100, 100 =
     best) except the volumes (`SEASON_VOLUME`)."""
-    fmt = {col: _season_format(col) for col in df.columns}
+    # Team / Season columns (the page's multi-season table) are labels.
+    fmt = {col: _season_format(col) for col in df.columns if col not in ("Team", "Season")}
     styled = df.style.format(fmt, na_rep="—")
     colored = [c for c in df.columns if c not in SEASON_VOLUME and c in ranks.columns]
     if colored:
