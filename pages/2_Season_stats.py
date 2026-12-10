@@ -20,7 +20,7 @@ fresh.reload_stale()
 import leagues
 import spoilers
 from rosters import load_roster, roster_groups, roster_table
-from replay_core import (FRANCHISE_MOVES, 
+from replay_core import (FRANCHISE_MOVES, SEASON_ADJUST_SKIP,
     ADJUST_MAX_PASSES, CHART_ROWS, CLASS_COL, COMPARE_ABS_FULL, COMPARE_FULL_PCT, COMPARE_MODES, PLAYER_LOWER_IS_BETTER, EXPLOSIVE_RUN_YDS, HEAVY_BOX, LINE_ROWS, NGS_CHART_COLS, NGS_COLS, NGS_GLOSSARY,
     NGS_RATE_COLS, PLAYER_GLOSSARY, SCATTER_HIGHER_IS_BETTER, SCATTER_LOWER_IS_BETTER,
     PLAYER_MIN_PLAYS, PLAYER_VOLUME_COL, FG_BANDS, KICK_GLOSSARY, KICK_MIN_PER_GAME, KICK_RATE_COLS,
@@ -36,6 +36,7 @@ from replay_core import (FRANCHISE_MOVES,
 )
 from views import (draft_note, 
     mobile_css, section_nav, pass_tendency_figure, player_scatter_figure, run_tendency_figure, stat_table,
+    team_scatter_figure,
     style_availability_summary, SCATTER_MAX_LABELS,
     style_defense_table, style_injury_report, style_kicking_table,
     style_chart_games, style_player_table, style_season_table, style_snap_table, style_sr_table,
@@ -350,6 +351,57 @@ def _current_team(team: str) -> str:
     return _MOVED_TO.get(team, team)
 
 
+# The teams chart's starting picks (Color and Size can be "None").
+TEAM_SCATTER_DEFAULTS = {"x": "Pass EPA/play", "y": "Rush EPA/play", "color": "EPA/play",
+                         "size": "None"}
+
+
+def _teams_scatter(teams: pd.DataFrame, side: str, side_label: str, lower: set) -> None:
+    """The Teams tab's teams as a scatter (`team_scatter_figure`), the
+    players charts' way: the viewer picks the X and Y axes, the color and
+    the size among the season table's columns, to see where each team sits."""
+    metrics = [c for c in teams.columns if c != "Games"
+               and pd.api.types.is_numeric_dtype(teams[c]) and teams[c].notna().any()]
+    if len(teams) < 3 or len(metrics) < 2:
+        return
+    with st.expander(f"**Teams chart** · {side_label}", expanded=True, key="_ss_exp_teams_chart"):
+        picks = {}
+        for col, (part, label) in zip(st.columns(4), [("x", "X axis"), ("y", "Y axis"),
+                                                      ("color", "Color"), ("size", "Size")]):
+            options = metrics if part in ("x", "y") else ["None", *metrics]
+            default = TEAM_SCATTER_DEFAULTS[part]
+            default = default if default in options else options[0]
+            if part == "y" and default == picks.get("x"):
+                default = next(m for m in metrics if m != picks["x"])
+            picks[part] = col.selectbox(label, options, index=options.index(default),
+                                        key=f"_ss_tscatter_{part}")
+        color = None if picks["color"] == "None" else picks["color"]
+        size = None if picks["size"] == "None" else picks["size"]
+        chosen = list(dict.fromkeys(c for c in [picks["x"], picks["y"], color, size] if c))
+        shown = teams.dropna(subset=chosen)
+        if len(shown) < 3:
+            st.caption("Too few teams have all of these metrics in this selection.")
+            return
+        adj = ({c: f"{c} (adj.)" for c in chosen if c not in SEASON_ADJUST_SKIP}
+               if adjusted else {})
+        st.plotly_chart(team_scatter_figure(shown, picks["x"], picks["y"], color, size, lower, adj,
+                                            {t: _nm(t) for t in shown.index}),
+                        width="stretch",
+                        config={"displayModeBar": False, "scrollZoom": False, "doubleClick": False})
+        neutral = color in SEASON_ADJUST_SKIP - {"TOP", "Penalties", "Penalty Yds"}
+        st.caption(
+            f"{len(shown)} teams · {side_label.lower()}"
+            + (", what each defense allowed" if side == "defteam" else "") + ". "
+            + ("" if not color else
+               f"Color: {color}, which isn't good or bad, dark (low) to yellow (high). " if neutral else
+               f"Color: {color}, green good, red bad, white at the median team. ")
+            + (f"Size: {size}, smallest to largest. " if size else "")
+            + "The dotted lines are the medians, so each quarter of the chart is a type of team; "
+            "tap or hover a point for its numbers. Counts and yards are per game."
+            + (" Adjusted for the opponents faced except play counts, penalties and the "
+               "charting's choices." if adjusted else ""))
+
+
 def _teams_multi(which: str, side: str, cols: list[str], sort_by: str):
     """The Teams tab's table over the season and `more_tables`: a row per
     team and season (Team, Season, then `cols`), best first by `sort_by`'s
@@ -465,6 +517,8 @@ with tab_teams:
                "today's name." if multi else ""))
         if charting and view in ("Charting", "All"):
             st.caption(_charting_note(side, ftn, n_charted, n_games))
+        if not multi:
+            _teams_scatter(full.loc[table.index], side, side_label, lower)
         if CAN_COMPARE and not multi:
             _teams_compare(table, side, side_label, sortable, sort_by, view)
 

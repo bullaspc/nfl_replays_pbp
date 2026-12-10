@@ -928,7 +928,9 @@ def _metric_text(col: str, v) -> str:
 def player_scatter_figure(df: pd.DataFrame, x: str, y: str, color: str | None = None,
                           size: str | None = None, labels: dict | None = None,
                           glossary: dict | None = None, label_by: str | None = None,
-                          max_labels: int = SCATTER_MAX_LABELS) -> go.Figure:
+                          max_labels: int = SCATTER_MAX_LABELS, name_col: str = "Player",
+                          sub_col: str | None = "Team", higher: set | None = None,
+                          lower: set | None = None, fmt=None, pct: set = frozenset()) -> go.Figure:
     """A leaderboard's players as a scatter of any two of its columns, with a
     third as the color and a fourth as the size (None for neither). Dotted
     lines mark the plotted players' medians. Colors run red → green where
@@ -939,8 +941,14 @@ def player_scatter_figure(df: pd.DataFrame, x: str, y: str, color: str | None = 
     description) spells out the axis titles. With more than `max_labels`
     players only the ones highest in `label_by` (their volume) are named, so
     the names stay readable; the rest show on hover. Fixed axes, no drag, so
-    a swipe over it scrolls the page."""
+    a swipe over it scrolls the page. The Teams tab reuses it for teams:
+    `name_col` labels the points, `sub_col` follows the name on hover,
+    `higher` / `lower` replace the players' good-direction sets, `fmt(col, v)`
+    writes a value and `pct` columns (0–1 rates) get percent axes."""
     labels, glossary = labels or {}, glossary or {}
+    higher = SCATTER_HIGHER_IS_BETTER if higher is None else higher
+    lower = SCATTER_LOWER_IS_BETTER if lower is None else lower
+    fmt = fmt or _metric_text
     name = lambda c: labels.get(c, c)
     title = lambda c: f"{name(c)} · {glossary[c].split(' (')[0]}" if c in glossary else name(c)
     cols = [c for c in dict.fromkeys([x, y, color, size]) if c]
@@ -953,9 +961,9 @@ def player_scatter_figure(df: pd.DataFrame, x: str, y: str, color: str | None = 
         marker["size"] = 12
     if color:
         v = d[color].astype(float)
-        if color in SCATTER_HIGHER_IS_BETTER or color in SCATTER_LOWER_IS_BETTER:
-            scale = _EPA_SCALE if color in SCATTER_HIGHER_IS_BETTER else _EPA_SCALE[::-1]
-            if color in SCATTER_LOWER_IS_BETTER:
+        if color in higher or color in lower:
+            scale = _EPA_SCALE if color in higher else _EPA_SCALE[::-1]
+            if color in lower:
                 scale = [[1 - p, c] for p, c in scale]
             half = max(float((v - v.median()).abs().max()), 1e-9)
             marker.update(cmin=float(v.median()) - half, cmax=float(v.median()) + half)
@@ -968,10 +976,11 @@ def player_scatter_figure(df: pd.DataFrame, x: str, y: str, color: str | None = 
         marker["color"] = "rgba(0,150,136,0.8)"
     hover = []
     for _, r in d.iterrows():
-        lines = [f"<b>{r['Player']}</b> · {r['Team']}"]  # hover names everyone
-        lines += [f"{name(c)} {_metric_text(c, r[c])}" for c in cols]
+        head = f"<b>{r[name_col]}</b>" + (f" · {r[sub_col]}" if sub_col else "")
+        lines = [head]  # hover names everyone
+        lines += [f"{name(c)} {fmt(c, r[c])}" for c in cols]
         hover.append("<br>".join(lines))
-    names = d["Player"]
+    names = d[name_col]
     if label_by in d.columns and len(d) > max_labels:
         top = d[label_by].astype(float).rank(method="first", ascending=False) <= max_labels
         names = names.where(top, "")
@@ -986,11 +995,34 @@ def player_scatter_figure(df: pd.DataFrame, x: str, y: str, color: str | None = 
     fig.update_layout(
         height=540, margin=dict(l=50, r=20, t=20, b=110 if color else 50), dragmode=False,
         xaxis=dict(title=title(x), fixedrange=True, zeroline=False,
-                   ticksuffix="%" if x.endswith("%") else ""),
+                   **({"tickformat": ".0%"} if x in pct else
+                      {"ticksuffix": "%" if x.endswith("%") else ""})),
         yaxis=dict(title=title(y), fixedrange=True, zeroline=False,
-                   ticksuffix="%" if y.endswith("%") else ""),
+                   **({"tickformat": ".0%"} if y in pct else
+                      {"ticksuffix": "%" if y.endswith("%") else ""})),
     )
     return fig
+
+
+def team_scatter_figure(df: pd.DataFrame, x: str, y: str, color: str | None, size: str | None,
+                        lower: set, labels: dict | None = None,
+                        names: dict | None = None) -> go.Figure:
+    """The Season stats Teams tab's teams (rows of the season table, indexed
+    by abbreviation) as `player_scatter_figure` draws players: every team
+    named by its abbreviation (its name on hover, `names`), the color green
+    for good by the side's `lower` set (`season_lower_is_better`), volumes and
+    the charting's calls (`SEASON_VOLUME`) on the neutral scale, values and
+    rate axes as the table writes them."""
+    d = df.copy()
+    d.insert(0, "Team", d.index)
+    d.insert(1, "Name", [(names or {}).get(t, t) for t in d.index])
+    cols = [c for c in df.columns if c not in SEASON_VOLUME]
+    pct = {c for c in df.columns if _season_format(c)(0.5) == "50.0%"}
+    return player_scatter_figure(
+        d, x, y, color, size, labels, label_by="Plays" if "Plays" in d.columns else None,
+        max_labels=40, name_col="Team", sub_col="Name",
+        higher={c for c in cols if c not in lower}, lower={c for c in cols if c in lower},
+        fmt=lambda c, v: _season_format(c)(v), pct=pct)
 
 
 def pass_tendency_figure(passes: pd.DataFrame, base: pd.DataFrame | None = None) -> go.Figure:
