@@ -1585,7 +1585,7 @@ SEASON_STORE_URL = os.environ.get(
     "SEASON_STORE_URL",
     "https://github.com/bullaspc/nfl_replays_pbp/releases/download/season-store")
 # The leagues and first seasons the workflow publishes.
-SEASON_STORE_FIRST = {"NFL": 2016}
+SEASON_STORE_FIRST = {"NFL": 2016, "College football": 2016}
 
 
 def _store_get(name: str) -> bytes | None:

@@ -97,17 +97,23 @@ with st.sidebar:
                                       key="_ss_league")]
     season = int(st.number_input("Season", min_value=league.first_season,
                                  max_value=LATEST_SEASON, value=LATEST_SEASON, key="_ss_season"))
-    # More seasons (NFL): the Teams and Players tables list their rows too,
-    # with a Season column. Earlier ones only: they're finished, no spoilers.
+    # More seasons: the Teams and Players tables list their rows too, with a
+    # Season column. Earlier ones only: they're finished, no spoilers. College
+    # takes two: a season the store doesn't keep (situation filters, venue)
+    # is computed from its play-by-play, ~250 MB a season in memory.
     more_seasons = []
-    if isinstance(league, leagues.NFLLeague) and season > league.first_season:
+    if season > league.first_season:
+        _nfl = isinstance(league, leagues.NFLLeague)
         more_seasons = sorted(st.multiselect(
             "Add seasons", list(range(season - 1, league.first_season - 1, -1)),
-            max_selections=3, placeholder="Earlier seasons", key=f"_ss_more_{season}",
+            max_selections=3 if _nfl else 2, placeholder="Earlier seasons",
+            key=f"_ss_more_{league.name}_{season}",
             help="The Teams and Players tables add these seasons' rows, with a Season column, "
                  "each over the same selection (games, week numbers, situation, venue, Raw / "
                  "adjusted) and colored within its own season. The Team tab stays on the "
-                 "season above."), reverse=True)
+                 "season above" + ("." if _nfl else
+                                   f", and the {league.season_group_label} filter uses its "
+                                   "conferences for every season.")), reverse=True)
 
 st.title(f"📊 {league.name} Season Stats · {season}"
          + "".join(f", {y}" for y in more_seasons))
@@ -383,6 +389,24 @@ def _stacked(kind: str, base: pd.DataFrame, ngs_for=None) -> pd.DataFrame:
         df.insert(df.columns.get_loc("Team") + 1, "Season", y)
         frames.append(df)
     return pd.concat(frames, ignore_index=True) if frames else base
+
+
+def _with_badges(df: pd.DataFrame) -> pd.DataFrame:
+    """College class years and draft badges on a leaderboard, each row's from
+    its own season's roster and draft board when several seasons are shown."""
+    if not multi or "Season" not in df.columns:
+        return with_draft(with_class_year(df, class_years), draft_board)
+    parts = []
+    for y, rows in df.groupby("Season", sort=False):
+        years = class_years if y == season else league.class_years(int(y), stamp)
+        board = draft_board if y == season else league.draft_board(int(y), stamp)
+        parts.append(with_draft(with_class_year(rows, years), board))
+    out = pd.concat(parts).loc[df.index]
+    if CLASS_COL in out.columns:  # after Player, as with_class_year puts it
+        cols = [c for c in out.columns if c != CLASS_COL]
+        cols.insert(cols.index("Player") + 1, CLASS_COL)
+        out = out[cols].fillna({CLASS_COL: ""})
+    return out
 
 
 tab_teams, tab_team, tab_players = st.tabs(["Teams", "Team", "Players"])
@@ -845,7 +869,7 @@ def _special_leaderboard(kind: str, c2, c3) -> None:
     df = df[df[vol] >= min_n]
     top_n = st.slider("Show", 10, 200, 50, step=10, key="_ss_topn")
     df = df.sort_values(sort_by, ascending=False, kind="stable").head(top_n).reset_index(drop=True)
-    df = with_draft(with_class_year(df, class_years), draft_board)
+    df = _with_badges(df)
     df.index = df.index + 1
     if df.empty:
         st.info(f"No one has {min_n}+ {'field goal tries' if kind == 'kicking' else 'punts'} "
@@ -900,7 +924,7 @@ def _leaderboard(kind: str, c2, c3) -> None:
                            key=f"_ss_psort_{kind}")
     top_n = st.slider("Show", 10, 200, 50, step=10, key="_ss_topn")
     df = df.sort_values(sort_by, ascending=False, kind="stable").head(top_n).reset_index(drop=True)
-    df = with_draft(with_class_year(df, class_years), draft_board)
+    df = _with_badges(df)
     df.index = df.index + 1
     if kind == "defenders":
         stat_table(style_defense_table(df))

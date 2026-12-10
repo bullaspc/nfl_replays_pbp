@@ -1,4 +1,4 @@
-# Precomputed Season stats for finished NFL seasons (season_store.py), published
+# Precomputed Season stats for finished NFL and college seasons (season_store.py), published
 # as assets of the `season-store` release, which the app downloads instead of
 # a season's play-by-play (Streamlit Community Cloud starts every deploy with
 # an empty disk). Files carry a hash of the code that built them and the app
@@ -20,7 +20,7 @@ on:
       - tools/build_season_store.py
       - .github/workflows/season_store.yml
   schedule:
-    - cron: "23 7 2 3 *"  # March 2, once leagues.NFL.season_final() counts last season
+    - cron: "23 7 2 3 *"  # March 2, once both leagues' season_final() count last season
     - cron: "23 7 1 8 *"  # August 1: the coming season's percentile baselines
   workflow_dispatch:
     inputs:
@@ -53,11 +53,16 @@ jobs:
           python3 - <<'EOF' >> "$GITHUB_OUTPUT"
           import datetime, json
           today = datetime.date.today()
-          # leagues.NFL.season_over: a season is over from March 1 of the next year.
-          finished = today.year - 1 if (today.month, today.day) >= (3, 1) else today.year - 2
-          first = int("${{ github.event.inputs.first }}" or 2016)
-          last = int("${{ github.event.inputs.last }}" or finished)
-          print("seasons=" + json.dumps(list(range(first, min(last, finished) + 1))))
+          # leagues' season_over: a season is over from March 1 (NFL) or
+          # February 1 (college) of the next year. Both from SEASON_STORE_FIRST.
+          seasons = []
+          for lg, over in (("NFL", (3, 1)), ("College football", (2, 1))):
+              finished = today.year - 1 if (today.month, today.day) >= over else today.year - 2
+              first = int("${{ github.event.inputs.first }}" or 2016)
+              last = int("${{ github.event.inputs.last }}" or finished)
+              seasons += [{"league": lg, "season": y}
+                          for y in range(first, min(last, finished) + 1)]
+          print("seasons=" + json.dumps(seasons))
           # Percentile baselines for every season up to the one the app opens on
           # (year if August or later), from leagues.BASELINE_STORE_FIRST, 6 a job.
           current = today.year if today.month >= 8 else today.year - 1
@@ -81,7 +86,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        season: ${{ fromJson(needs.plan.outputs.seasons) }}
+        include: ${{ fromJson(needs.plan.outputs.seasons) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -89,7 +94,7 @@ jobs:
           python-version: "3.11"
           cache: pip
       - run: pip install -r requirements.txt
-      - run: python tools/build_season_store.py ${{ matrix.season }} ${{ matrix.season }} out
+      - run: python tools/build_season_store.py ${{ matrix.season }} ${{ matrix.season }} out "${{ matrix.league }}"
       - name: Upload to the release (manifest last)
         env:
           GH_TOKEN: ${{ github.token }}
