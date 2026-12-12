@@ -48,11 +48,24 @@ jobs:
 
       - uses: google-github-actions/setup-gcloud@v2
 
+      - name: Sign Docker in to the registry
+        run: gcloud auth configure-docker europe-west1-docker.pkg.dev --quiet
+
+      # Layers are cached in GitHub Actions' cache, so a deploy whose
+      # requirements.txt didn't change reuses the pip layer byte for byte: the
+      # registry stores it once instead of a new few-hundred-MB copy per deploy.
+      # No provenance attestation: a plain image, as docker push made.
+      - uses: docker/setup-buildx-action@v3
+
       - name: Build and push the image
-        run: |
-          gcloud auth configure-docker europe-west1-docker.pkg.dev --quiet
-          docker build -t "$IMAGE:$GITHUB_SHA" .
-          docker push "$IMAGE:$GITHUB_SHA"
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ env.IMAGE }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: false
 
       - name: Deploy
         run: |
