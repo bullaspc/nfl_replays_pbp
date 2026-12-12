@@ -376,7 +376,7 @@ def field_svg(offense: pd.DataFrame, defense: pd.DataFrame, off_color: str, def_
                            f"font-weight='{weight}' text-anchor='middle' paint-order='stroke' "
                            f"stroke='#1b4d1e' stroke-width='4'>{text}</text>")
     return (f"<div style='overflow-x:auto'><svg viewBox='0 0 {_W} {_H}' "
-            f"style='width:100%;min-width:620px;height:auto;border-radius:6px' "
+            f"style='display:block;width:100%;min-width:620px;max-width:780px;height:auto;margin:0 auto;border-radius:6px' "
             f"xmlns='http://www.w3.org/2000/svg' font-family='sans-serif' role='img' "
             f"aria-label='{escape(off_name)} offense against {escape(def_name)} defense'>"
             + "".join(els) + "</svg></div>")
