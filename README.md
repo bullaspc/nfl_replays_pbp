@@ -27,6 +27,10 @@ Then open [http://localhost:8501](http://localhost:8501) in your browser.
 
 ## Deploy on Google Cloud Run
 
+Every push to `main` deploys automatically (`.github/workflows/deploy.yml`: build, push to
+Artifact Registry, `gcloud run deploy` of the new image; GitHub signs in with Workload Identity
+Federation, no key stored). The command below is for the first deploy or a manual one.
+
 The `Dockerfile` runs the app on Cloud Run's `$PORT`:
 
 ```bash
