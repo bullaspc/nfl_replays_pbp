@@ -1,0 +1,12 @@
+.git
+.venv
+.venv310
+venv
+__pycache__
+*.pyc
+.pytest_cache
+.claude
+.devcontainer
+.streamlit/secrets.toml
+*.pdf
+season_store_out

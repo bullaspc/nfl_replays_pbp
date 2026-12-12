@@ -25,6 +25,21 @@ streamlit run nfl_replay_app.py
 
 Then open [http://localhost:8501](http://localhost:8501) in your browser.
 
+## Deploy on Google Cloud Run
+
+The `Dockerfile` runs the app on Cloud Run's `$PORT`:
+
+```bash
+gcloud run deploy nfl-replay --source . --region=europe-west1 \
+  --allow-unauthenticated --memory=2Gi --max-instances=2 --timeout=3600 \
+  --session-affinity --cpu-boost --set-env-vars=SEASON_CACHE_DIR=/tmp/season_cache
+```
+
+`--timeout=3600` and `--session-affinity` keep Streamlit's websocket on one instance for up to an
+hour (the browser reconnects after that). Cloud Run's disk is in memory and starts empty, like
+Community Cloud's, so the season store works the same way. For the AI summary, add
+`MOONSHOT_API_KEY` (or `ANTHROPIC_API_KEY`) with `--set-secrets` or `--set-env-vars`.
+
 ## Usage
 
 1. **Select a season and game** from the sidebar
