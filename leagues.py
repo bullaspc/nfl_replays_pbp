@@ -156,6 +156,11 @@ class League:
         if the league has no model to run on them."""
         return None
 
+    def fg_curve(self, season: int, roof) -> np.ndarray | None:
+        """A field goal's make rate from yardline_100 1..99 (index 0 = the 1)
+        in that season and roof; None if the league has no model."""
+        return None
+
     def fourth_down_wp(self, sits: pd.DataFrame) -> pd.DataFrame | None:
         """`core.fourth_down_wp()` on `core.fourth_situations()` rows: the
         offense's win probability after going, kicking and punting; None if
@@ -1002,6 +1007,12 @@ class NFLLeague(League):
         if models is None or states.empty:
             return None
         return nflfastr_models.wp_for_states(states, models)
+
+    def fg_curve(self, season: int, roof) -> np.ndarray | None:
+        _, fg_table, _ = load_nflfastr_models()
+        if fg_table is None:
+            return None
+        return nflfastr_models.fg_make_prob(season, roof, np.arange(1, 100), fg_table)
 
     def fourth_down_wp(self, sits: pd.DataFrame) -> pd.DataFrame | None:
         models, fg_table, _ = load_nflfastr_models()

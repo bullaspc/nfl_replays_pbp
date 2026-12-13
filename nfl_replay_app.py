@@ -43,7 +43,7 @@ from replay_core import (
     FG_RANGE, RUNOFF_SECS, first_downs_to_kick_last, milks_for_kick, HURRY_PLAY_SECS, HURRY_RUNOFF_SECS, HURRY_STOP_SHARE, NET_PUNT, RUN_SECS, SCENARIO_SECS, first_downs_to_kneel, fmt_clock, next_snap, scores_needed,
     clock_stops, plays_left, snap_wp_state, three_and_out, timeouts_left,
     PASS_MARGIN_BINS, PASS_PHASES, PASS_STOP_SHARE, after_three_and_out, pass_phase, pass_rate, runoff_secs,
-    FOURTH_OPTIONS, FOURTH_TOSS_UP, fourth_down_calls, fourth_down_summary, fourth_down_table, fourth_choice_table, fourth_situations,
+    FG_SHOW_FROM, fg_spots, FOURTH_OPTIONS, FOURTH_TOSS_UP, fourth_down_calls, fourth_down_summary, fourth_down_table, fourth_choice_table, fourth_situations,
     snap_fourth_situation, coach_lean_label, coach_probs, kick_options, coach_table, _zone, last_play,
     coach_picks, coach_pick_label,
 )
@@ -1027,6 +1027,27 @@ if _area == "Game":
             _bits.append(f"{fmt_clock(_qclock)} left in {period_label(_snap.qtr)}")
             _bits.append("clock running" if _snap.running else "clock stopped")
         st.caption(" · ".join(_bits) + " (estimated from the last play)")
+
+        # The field goal from this spot, and where it gets to FG_LEVELS make rates.
+        if not _snap.kickoff and _snap.yardline_100 <= FG_SHOW_FROM:
+            _fg_roof = revealed["roof"].dropna().iloc[-1] if revealed["roof"].notna().any() else None
+            _curve = league.fg_curve(season, _fg_roof)
+            if _curve is not None:
+                _yl = int(round(_snap.yardline_100))
+                _fg_now = _curve[min(max(_yl, 1), 99) - 1]
+                _lvls = []
+                for _lv, _spot in fg_spots(_curve).items():
+                    if _spot is None:
+                        continue
+                    if _yl <= _spot:
+                        _lvls.append(f"{_lv:.0%} ✓")
+                    else:
+                        _lvls.append(f"{_lv:.0%} at the {field_pos_label({'yardline_100': _spot})} "
+                                     f"({_spot + 17} yd, {_yl - _spot} more yard{'s' if _yl - _spot > 1 else ''})")
+                st.markdown(f"Field goal from here: **{_yl + 17} yards, good {_fg_now:.0%}**"
+                            + (" · " + " · ".join(_lvls) if _lvls else ""))
+                st.caption("nflfastR's make rate by spot, kicking era and roof; a try's length is the spot "
+                           "+ 17 (the 10-yard end zone and the hold 7 yards back). ✓ = already there.")
 
         # The call teams make here: a trailing offense throws more, the later it gets.
         _down, _dist = (1, 10.0) if _snap.kickoff else (_snap.down, _snap.ydstogo)

@@ -4331,6 +4331,22 @@ FOURTH_PUNT_BINS = list(range(30, 101, 5))             # yardline_100 cells (a, 
 FOURTH_TD_BINS = list(range(0, 101, 5))                # yardline_100 cells (a, b] of the "td" rows
 FOURTH_OPTIONS = ("Go", "FG", "Punt")
 FOURTH_PLAY_SECS = 6     # a snap's runoff, for every option, as nfl4th takes it
+FG_LEVELS = (0.7, 0.8, 0.9)  # Game management: where a field goal becomes this likely
+FG_SHOW_FROM = 50            # Game management shows the field goal's chance from the 50 in
+
+
+def fg_spots(curve, levels=FG_LEVELS) -> dict:
+    """For each make rate in `levels`, the farthest spot (yardline_100) from
+    which a field goal is good at least that often, None where none is.
+    `curve[i]` is the make rate from yardline_100 i + 1 (1..99)."""
+    c = np.asarray(curve, dtype=float)
+    out = {}
+    for lv in levels:
+        ok = np.flatnonzero(c >= lv)
+        out[lv] = int(ok.max()) + 1 if ok.size else None
+    return out
+
+
 FOURTH_FG_MAX = 45       # no field goal option past the 45 (a 62-yarder)
 FOURTH_PUNT_MIN = 30     # no punt option inside the 30
 FOURTH_XP_PROB = 0.94    # a touchdown's try counted as an extra point
