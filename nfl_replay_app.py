@@ -23,7 +23,6 @@ import time
 import streamlit as st
 import pandas as pd
 import plotly.express as px
-from streamlit_autorefresh import st_autorefresh
 
 import fresh  # reload modules a hot update left stale, before importing from them
 fresh.reload_stale()
@@ -66,6 +65,41 @@ st.set_page_config(page_title="Football Replay Boxscore", layout="wide", page_ic
 INTERVALS = [30, 45, 60, 90]
 
 _STATIC_CHART = {"displayModeBar": False, "scrollZoom": False, "doubleClick": False}
+
+
+_TIMER_POLL_SECS = 2
+
+
+def _rerun_every(key: str, secs: float) -> int:
+    """Rerun the whole page every `secs` seconds; returns the tick count.
+
+    Pure Python, in place of the streamlit-autorefresh component, whose
+    frontend Streamlit Community Cloud now and then failed to load ("trouble
+    loading the streamlit_autorefresh.st_autorefresh component"), leaving the
+    page without its timer. A fragment polls every `_TIMER_POLL_SECS`; a run of
+    it alone, once `secs` have passed since the last tick, is a tick: it counts
+    and reruns the app. The run that draws it as part of the page only clears
+    the `_drawn` flag, so a click never counts as a tick. Fragment runs can
+    queue up behind full runs (the ticker's, the AI polls'), so the clock, not
+    the number of runs, decides: no bursts, and a lost run costs one poll.
+    """
+    drawn, count, at = (f"_timer_{key}_drawn", f"_timer_{key}_ticks",
+                        f"_timer_{key}_at")
+    st.session_state[drawn] = True
+    st.session_state.setdefault(at, time.monotonic())
+
+    def _tick() -> None:
+        if st.session_state.pop(drawn, False):
+            return
+        now = time.monotonic()
+        if now - st.session_state.get(at, now) < secs - 0.5:
+            return
+        st.session_state[at] = now
+        st.session_state[count] = st.session_state.get(count, 0) + 1
+        st.rerun(scope="app")
+
+    st.fragment(run_every=min(secs, _TIMER_POLL_SECS))(_tick)()
+    return st.session_state.get(count, 0)
 
 
 def _touch_safe(fig):
@@ -346,22 +380,17 @@ with st.sidebar:
     if not full_game:
         st.caption("Follow live and Auto-advance: **Playback**, under the step buttons.")
     auto_tick = 0
-    # debounce=False on every timer: debounced, the component restarts its
-    # countdown each time the page redraws it, and the fragments below redraw
-    # it all the time (the ticker every 30s, the AI polls every 3s), so a 30s
-    # or longer timer would rarely or never fire.
     if follow_live:
         # Fast enough that the delay above is honoured to within ~10s.
-        st_autorefresh(interval=10_000, debounce=False, key="live_follow")
+        _rerun_every("live_follow", 10)
     elif auto:
         # The timer's tick count: a play is revealed only when it changes (see
         # the play cursor below), not on every rerun.
-        auto_tick = st_autorefresh(interval=refresh_interval * 1000, debounce=False,
-                                   key="autorefresh")
+        auto_tick = _rerun_every("autorefresh", refresh_interval)
     elif source == "live" and live_state != "post":
         # Keep pulling new plays in. This only makes them available to the
         # ▶ buttons — it never moves the cursor or unlocks anything.
-        st_autorefresh(interval=30_000, debounce=False, key="live_refresh")
+        _rerun_every("live_refresh", 30)
     awake = st.checkbox("Keep screen awake", value=True,
                         help="Stops your phone from dimming or locking while this "
                              "page is open. Needs HTTPS and a recent browser "

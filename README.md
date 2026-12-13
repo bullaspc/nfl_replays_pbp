@@ -63,7 +63,6 @@ Community Cloud's, so the season store works the same way. For the AI summary, a
 | `pandas`, `pyarrow` | Data manipulation, reading sportsdataverse parquet files |
 | `numpy` | Numeric helpers |
 | `plotly` | Win probability chart |
-| `streamlit-autorefresh` | Auto-advance timer |
 | `requests` | nflverse and sportsdataverse downloads, ESPN live feeds |
 | `sportsdataverse` | Processes live college games (ESPN's feed with sportsdataverse's college EPA and win probability models) |
 | `xgboost` | nflfastR's EP/WP models for live games |
