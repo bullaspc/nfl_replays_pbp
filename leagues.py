@@ -1978,6 +1978,23 @@ def season_fourth_downs(league: League, season: int, stamp: str, weeks: tuple[in
     return _season_fourth_downs(league.name, season, stamp, tuple(weeks), part)
 
 
+
+@st.cache_data(max_entries=4, show_spinner=False)
+def _season_play_mix(league_name: str, season: int, stamp: str, weeks: tuple[int, int],
+                     part: str) -> pd.DataFrame:
+    league = LEAGUES[league_name]
+    pbp = season_plays(league, season, stamp, weeks, part)
+    teams = sorted(league.season_teams(season, stamp).index)
+    return core.league_play_mix(pbp, teams, situational_baselines(league, season),
+                                pass_rate_table(league.key))
+
+
+def season_play_mix(league: League, season: int, stamp: str, weeks: tuple[int, int],
+                    part: str) -> pd.DataFrame:
+    """Every ranked team's run/pass mix over the selection's whole games
+    (`core.league_play_mix`), fewest EPA lost per 100 calls first."""
+    return _season_play_mix(league.name, season, stamp, tuple(weeks), part)
+
 # ---------- Pre-game preview ----------
 @dataclass
 class Pregame:

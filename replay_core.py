@@ -1100,6 +1100,65 @@ def play_mix(plays: pd.DataFrame, team: str, baselines: dict | None,
     return df.astype({"Calls": int})
 
 
+def whole_team_games(plays: pd.DataFrame, team: str, venue: str | None = None) -> pd.DataFrame:
+    """The whole games `team` played in `plays`, or only its home or away
+    ones (`venue`: a `VENUES` value)."""
+    mine = (plays["home_team"] == team) | (plays["away_team"] == team)
+    if venue:
+        mine &= plays[venue] == team
+    return plays[mine]
+
+
+MIX_GAME_COLS = ["Wk", "Opp", "Result", "Calls", "Open %", "Pass %", "Usual %", "Best %",
+                 "EPA lost", "Call"]
+
+
+def season_play_mix(plays: pd.DataFrame, team: str, baselines: dict | None,
+                    rates: pd.DataFrame | None, venue: str | None = None
+                    ) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """A team's run/pass mix over a season (`play_mix()` over its whole games
+    in `plays`: the season's own EPA soon outweighs the league's) and game by
+    game (`MIX_GAME_COLS`: each game's `MIX_TOTAL` row as the replay shows it
+    at the final whistle). `plays` must hold whole games in order."""
+    games = whole_team_games(plays, team, venue)
+    season = play_mix(games, team, baselines, rates)
+    rows = []
+    for gid, g in games.groupby("game_id", sort=False):
+        mix = play_mix(g, team, baselines, rates)
+        if mix.empty:
+            continue
+        r = g.iloc[-1]
+        home = r["home_team"] == team
+        own, opp = ((r["total_home_score"], r["total_away_score"]) if home
+                    else (r["total_away_score"], r["total_home_score"]))
+        res = "W" if own > opp else "L" if own < opp else "T"
+        tot = mix.loc[MIX_TOTAL]
+        rows.append({"Wk": f"{int(r['week'])}{' (post)' if r.get('postseason') else ''}",
+                     "Opp": f"{'vs' if home else '@'} {r['away_team'] if home else r['home_team']}",
+                     "Result": f"{res} {int(own)}-{int(opp)}",
+                     **{c: tot[c] for c in MIX_GAME_COLS[3:]}})
+    by_game = pd.DataFrame(rows, columns=MIX_GAME_COLS)
+    return season, by_game.astype({"Calls": int}) if len(by_game) else by_game
+
+
+def league_play_mix(plays: pd.DataFrame, teams: list, baselines: dict | None,
+                    rates: pd.DataFrame | None) -> pd.DataFrame:
+    """Every team's season `MIX_TOTAL` row plus EPA lost per 100 calls, fewest
+    lost first (the Season stats page's "Every team")."""
+    rows = {}
+    for team in teams:
+        mix = play_mix(whole_team_games(plays, team), team, baselines, rates)
+        if not mix.empty:
+            rows[team] = mix.loc[MIX_TOTAL]
+    df = pd.DataFrame.from_dict(rows, orient="index", columns=MIX_COLS)
+    if df.empty:
+        return df
+    df.insert(df.columns.get_loc("Call"), "Lost/100",
+              100 * df["EPA lost"].astype(float) / df["Calls"].astype(float))
+    df.index.name = "Team"
+    return df.sort_values("Lost/100").astype({"Calls": int})
+
+
 def play_mix_summary(plays: pd.DataFrame, teams: list, baselines: dict | None,
                      rates: pd.DataFrame | None) -> pd.DataFrame:
     """Each team's `MIX_TOTAL` row of `play_mix()`, stats as rows and teams as

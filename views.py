@@ -344,10 +344,11 @@ def style_play_mix(df: pd.DataFrame):
                     styled = styled.set_properties(subset=pd.IndexSlice[["EPA lost"], [team]],
                                                    **_css(_CLOSE))
         return _center(smap(styled, _call, subset=pd.IndexSlice[["Call"], :]))
-    styled = df.style.format({**{c: "{:.0%}" for c in pct}, **{c: "{:+.2f}" for c in epa},
-                              "EPA lost": "{:.1f}", "Calls": "{:.0f}"}, na_rep="—")
+    fmt = {**{c: "{:.0%}" for c in pct}, **{c: "{:+.2f}" for c in epa},
+           "EPA lost": "{:.1f}", "Lost/100": "{:.2f}", "Calls": "{:.0f}"}
+    styled = df.style.format({k: v for k, v in fmt.items() if k in df.columns}, na_rep="—")
     styled = styled.apply(lambda r: ["" if r["Call"] == "Balanced" else _CLOSE for _ in r],
-                          axis=1, subset=["EPA lost", "Call"])
+                          axis=1, subset=[c for c in ("EPA lost", "Lost/100", "Call") if c in df.columns])
     styled = smap(styled, _call, subset=["Call"])
     if MIX_TOTAL in df.index:
         styled = styled.set_properties(subset=pd.IndexSlice[[MIX_TOTAL], :], **{"font-weight": "bold"})
