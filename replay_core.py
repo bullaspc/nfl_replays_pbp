@@ -952,16 +952,63 @@ def situational_distributions(raw: pd.DataFrame) -> dict[str, dict[str, np.ndarr
 # - Noise: even a team mixing at exactly p* lands off it by chance over n
 #   calls (variance p*(1 − p*)/n), so EPA lost counts only the deviation beyond
 #   that: n·λ·max(0, (p − p*)² − p*(1 − p*)/n).
+# - Game state: EPA counts a play's yards and downs, not the clock or what
+#   the score needs, so the EPA edge only applies while the game is open.
+#   Each call gets a weight w (`mix_state_weight()`): 1 with the offense's win
+#   probability within MIX_OPEN_WP, falling to 0 at MIX_DECIDED_WP (garbage
+#   time: prevent defenses, kneel-downs in all but name), times
+#   MIX_CLOCK_WEIGHT in the clock phases where time and timeouts drive the call
+#   (the last 2:00 of a half, the 4th's last 5:00). A call's best is
+#   p0 + w·(EPA_pass − EPA_run)/(2λ): with the game decided, or the clock
+#   deciding, it's the usual call for that score and time, which the pass-rate
+#   model already knows (a leader runs, a trailer throws). The game's own
+#   snaps count toward the blended EPA by the same weight, so garbage-time
+#   yards don't move it.
 # λ is a modelling choice, not fitted: an EPA/play gap of 0.10 moves the best
 # mix 10 points.
 MIX_PREDICTABILITY = 0.5
+MIX_OPEN_WP = 0.20           # weight 1 while the offense's WP is within 20-80%
+MIX_DECIDED_WP = 0.05        # weight 0 under 5% or over 95%
+# `PASS_PHASES` index → weight: the last 2:00 of the 1st half, 4th 5:00-2:00,
+# the 4th's last 2:00 (overtime maps to the last two).
+MIX_CLOCK_WEIGHT = {1: 0.5, 5: 0.5, 6: 0.25}
 MIX_PRIOR_PLAYS = 20
 MIX_BOUNDS = (0.15, 0.85)
 # "Balanced" while the gap is within what chance gives a team mixing at p*
 # over that many calls: |p − p*| < MIX_EVEN_Z standard errors (90%, two-sided).
 MIX_EVEN_Z = 1.64
 MIX_TOTAL = "All downs"
-MIX_COLS = ["Calls", "Pass %", "Usual %", "Best %", "Pass EPA", "Run EPA", "EPA lost", "Call"]
+MIX_COLS = ["Calls", "Open %", "Pass %", "Usual %", "Best %", "Pass EPA", "Run EPA", "EPA lost", "Call"]
+
+
+def _phase(plays: pd.DataFrame) -> pd.Series:
+    """Each row's `PASS_PHASES` index, as `pass_calls()` bins it."""
+    gsr = plays["game_seconds_remaining"]
+    half = gsr.where(plays["qtr"] > 2, gsr - 1800)
+    return pd.Series([pass_phase(q, h) for q, h in zip(plays["qtr"], half)], index=plays.index)
+
+
+def mix_state_weight(plays: pd.DataFrame) -> pd.Series:
+    """How much each row's game state leaves the call to EPA (0-1): the
+    offense's win probability (1 within `MIX_OPEN_WP` of a toss-up's band,
+    0 past `MIX_DECIDED_WP`, linear between; 1 where there's no WP) times
+    `MIX_CLOCK_WEIGHT` for its clock phase."""
+    if plays.empty:
+        return pd.Series(dtype=float, index=plays.index)
+    wp = offense_wp(plays) if "home_wp" in plays.columns else pd.Series(np.nan, index=plays.index)
+    edge = np.minimum(wp, 1 - wp)
+    w_wp = ((edge - MIX_DECIDED_WP) / (MIX_OPEN_WP - MIX_DECIDED_WP)).clip(0, 1).fillna(1.0)
+    w_clock = _phase(plays).map(MIX_CLOCK_WEIGHT).fillna(1.0)
+    return (w_wp * w_clock).astype(float)
+
+
+def _mix_snaps(plays: pd.DataFrame) -> tuple[pd.Series, pd.Series]:
+    """(passes, runs) as `_situation_row()` counts them: no spikes or kneels,
+    the snaps a penalty wiped out included."""
+    null_pass, null_rush = nullified_snaps(plays)
+    passes = ((plays["pass_attempt"].fillna(0) == 1) & (plays["qb_spike"].fillna(0) == 0)) | null_pass
+    runs = ((plays["rush_attempt"].fillna(0) == 1) & (plays["qb_kneel"].fillna(0) == 0)) | null_rush
+    return passes, runs
 
 
 def _mix_calls(plays: pd.DataFrame, rates: pd.DataFrame | None) -> pd.DataFrame:
@@ -972,6 +1019,7 @@ def _mix_calls(plays: pd.DataFrame, rates: pd.DataFrame | None) -> pd.DataFrame:
     calls["posteam"] = plays.loc[calls.index, "posteam"]
     calls["situation"] = [situation_label(d, t) for d, t in
                           zip(plays.loc[calls.index, "down"], plays.loc[calls.index, "ydstogo"])]
+    calls["w"] = mix_state_weight(plays).loc[calls.index] if len(calls) else []
     if rates is not None and not rates.empty and len(calls):
         r = calls.reset_index().merge(rates[[*PASS_KEYS, "rate"]], on=PASS_KEYS, how="left")
         calls["usual"] = r.set_index("index")["rate"]
@@ -985,17 +1033,19 @@ def _usual_epa(baselines: dict | None, label: str, metric: str) -> float:
     return float(np.mean(vals)) if vals is not None and len(vals) else 0.0
 
 
-def _blend(game: float, n: int, prior: float) -> float:
-    game = 0.0 if pd.isna(game) else game
-    return (n * game + MIX_PRIOR_PLAYS * prior) / (n + MIX_PRIOR_PLAYS)
+def _blend(epa: pd.Series, w: pd.Series, prior: float) -> float:
+    """`prior` shrunk toward the snaps' EPA weighted by game state `w`:
+    (Σw·epa + MIX_PRIOR_PLAYS·prior) / (Σw + MIX_PRIOR_PLAYS)."""
+    return float(((epa.fillna(0) * w).sum() + MIX_PRIOR_PLAYS * prior) / (w.sum() + MIX_PRIOR_PLAYS))
 
 
-def mix_verdict(pass_rate_: float, best: float, calls: int) -> str:
+def mix_verdict(pass_rate_: float, best: float, calls: int, var: float | None = None) -> str:
     """"Balanced" while `pass_rate_` is within `MIX_EVEN_Z` standard errors of
-    `best` over `calls`, else which way the offense should have leaned."""
+    `best` over `calls` (`var`: the variance of a mix at best, if the calls'
+    bests differ), else which way the offense should have leaned."""
     if pd.isna(pass_rate_) or not calls:
         return "Balanced"
-    se = np.sqrt(max(best * (1 - best), 1e-9) / calls)
+    se = np.sqrt(max(var if var is not None else best * (1 - best) / calls, 1e-9))
     if abs(pass_rate_ - best) < MIX_EVEN_Z * se:
         return "Balanced"
     return "Pass more" if pass_rate_ < best else "Run more"
@@ -1009,33 +1059,43 @@ def play_mix(plays: pd.DataFrame, team: str, baselines: dict | None,
     `baselines` are `situational_baselines()`, `rates` the pass-rate table."""
     calls = _mix_calls(plays, rates)
     calls = calls[calls["posteam"] == team]
-    rows = {}
+    own = plays[plays["posteam"] == team]
+    own_w = mix_state_weight(own)
+    passes, runs = _mix_snaps(own)
+    rows, var = {}, {}
     for label, downs, (d_min, d_max) in SR_SITUATIONS:
         c = calls[calls["situation"] == label]
         n = len(c)
         if not n:
             continue
-        sit = _situation_row(plays[(plays["posteam"] == team)
-                                   & _situation_mask(plays, downs, d_min, d_max)])
-        a_pass = _blend(sit["Pass EPA/play"], sit["_pass"], _usual_epa(baselines, label, "Pass EPA/play"))
-        a_run = _blend(sit["Rush EPA/play"], sit["_rush"], _usual_epa(baselines, label, "Rush EPA/play"))
+        cell = _situation_mask(own, downs, d_min, d_max)
+        a_pass = _blend(own.loc[cell & passes, "epa"], own_w[cell & passes],
+                        _usual_epa(baselines, label, "Pass EPA/play"))
+        a_run = _blend(own.loc[cell & runs, "epa"], own_w[cell & runs],
+                       _usual_epa(baselines, label, "Rush EPA/play"))
         p = float(c["pass"].mean())
-        p0 = float(c["usual"].mean()) if c["usual"].notna().any() else 0.5
-        best = float(np.clip(p0 + (a_pass - a_run) / (2 * MIX_PREDICTABILITY), *MIX_BOUNDS))
-        excess = max(0.0, (p - best) ** 2 - best * (1 - best) / n)
+        usual = c["usual"].fillna(0.5)
+        # Each call's best: the usual call for its score and clock, moved by
+        # the EPA edge as far as the game state leaves it to EPA.
+        best_i = np.clip(usual + c["w"] * (a_pass - a_run) / (2 * MIX_PREDICTABILITY), *MIX_BOUNDS)
+        best = float(best_i.mean())
+        var[label] = float((best_i * (1 - best_i)).sum() / n ** 2)
+        excess = max(0.0, (p - best) ** 2 - var[label])
         lost = n * MIX_PREDICTABILITY * excess
-        rows[label] = {"Calls": n, "Pass %": p, "Usual %": p0, "Best %": best,
+        rows[label] = {"Calls": n, "Open %": float(c["w"].mean()), "Pass %": p,
+                       "Usual %": float(usual.mean()), "Best %": best,
                        "Pass EPA": a_pass, "Run EPA": a_run, "EPA lost": lost,
-                       "Call": mix_verdict(p, best, n)}
+                       "Call": mix_verdict(p, best, n, var[label])}
     df = pd.DataFrame.from_dict(rows, orient="index", columns=MIX_COLS)
     df.index.name = "Situation"
     if df.empty:
         return df
     w = df["Calls"]
     tot = {"Calls": int(w.sum()), "EPA lost": float(df["EPA lost"].sum())}
-    for col in ("Pass %", "Usual %", "Best %", "Pass EPA", "Run EPA"):
+    for col in ("Open %", "Pass %", "Usual %", "Best %", "Pass EPA", "Run EPA"):
         tot[col] = float((df[col] * w).sum() / w.sum())
-    tot["Call"] = mix_verdict(tot["Pass %"], tot["Best %"], tot["Calls"])
+    tot_var = sum(var[k] * df.at[k, "Calls"] ** 2 for k in var) / tot["Calls"] ** 2
+    tot["Call"] = mix_verdict(tot["Pass %"], tot["Best %"], tot["Calls"], tot_var)
     df.loc[MIX_TOTAL] = pd.Series(tot)
     return df.astype({"Calls": int})
 

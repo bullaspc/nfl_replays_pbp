@@ -323,7 +323,7 @@ def style_play_mix(df: pd.DataFrame):
     amber where the Call isn't Balanced, Call green when balanced, red
     otherwise; the all-downs row bold."""
     rows_are_stats = "Call" in df.index
-    pct = ["Pass %", "Usual %", "Best %"]
+    pct = ["Open %", "Pass %", "Usual %", "Best %"]
     epa = ["Pass EPA", "Run EPA"]
 
     def _css(rule: str) -> dict:

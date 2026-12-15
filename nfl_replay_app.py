@@ -45,7 +45,7 @@ from replay_core import (
     FG_SHOW_FROM, fg_spots, FOURTH_OPTIONS, FOURTH_TOSS_UP, fourth_down_calls, fourth_down_summary, fourth_down_table, fourth_choice_table, fourth_situations,
     snap_fourth_situation, coach_lean_label, coach_probs, kick_options, coach_table, _zone, last_play,
     coach_picks, coach_pick_label,
-    MIX_BOUNDS, MIX_PREDICTABILITY, MIX_PRIOR_PLAYS, MIX_EVEN_Z, play_mix, play_mix_summary,
+    MIX_BOUNDS, MIX_PREDICTABILITY, MIX_PRIOR_PLAYS, MIX_EVEN_Z, MIX_OPEN_WP, MIX_DECIDED_WP, play_mix, play_mix_summary,
 )
 from views import (draft_note, 
     MATCHUP_TINTS, build_plays_df, call_bar_html, drive_field_figure, hex_or_none, keep_screen_awake,
@@ -933,8 +933,9 @@ if _area == "Game":
         else:
             stat_table(style_play_mix(_mix))
             st.caption("Pass % called vs the best mix given how passes and runs have worked "
-                       "(the league's usual EPA early on, this game's as it goes) and the need to "
-                       "stay unpredictable; EPA lost to the gap · by situation: **Teams** → Run/pass mix")
+                       "(the league's usual EPA early on, this game's as it goes), the score and "
+                       "clock, and the need to stay unpredictable; EPA lost to the gap · by "
+                       "situation: **Teams** → Run/pass mix")
 
     # ---------- Current drive ----------
     if not revealed.empty:
@@ -1705,10 +1706,19 @@ elif _area == "Teams":
                 f"- **Pass EPA / Run EPA**: what each call is worth here: the {league.baseline_label}'s "
                 f"usual EPA/play, weighed against this game's own as if worth {MIX_PRIOR_PLAYS} plays. "
                 f"Early in the game it's mostly the league's; the more snaps of a kind, the more "
-                f"it's this game's (snaps a penalty wiped out count, as in Situations).\n"
+                f"it's this game's (snaps a penalty wiped out count, as in Situations; garbage-time "
+                f"snaps count only as much as Open % below).\n"
+                f"- **Open %**: how much the score and clock left the calls to EPA. A call counts "
+                f"fully while the offense's win probability is between {MIX_OPEN_WP:.0%} and "
+                f"{1 - MIX_OPEN_WP:.0%}, not at all under {MIX_DECIDED_WP:.0%} or over "
+                f"{1 - MIX_DECIDED_WP:.0%} (the game decided), and half or a quarter in the last "
+                f"2:00 of a half and the 4th's last 5:00, when time and timeouts drive the call. "
+                f"EPA doesn't see the clock: a leader running it out or a trailer throwing isn't a "
+                f"mistake, so there the best call is the usual one for that score and time.\n"
                 f"- **Best %**: the mix that gets the most out of them while staying unpredictable: "
                 f"the further a mix strays from what defenses expect, the more they key on it, so "
-                f"the best is Usual % moved by the EPA gap (0.10 EPA/play → "
+                f"each call's best is its Usual % moved by the EPA gap as far as Open % allows "
+                f"(0.10 EPA/play → "
                 f"{0.10 / (2 * MIX_PREDICTABILITY):.0%}), and never under {MIX_BOUNDS[0]:.0%} or over "
                 f"{MIX_BOUNDS[1]:.0%} passes: a one-dimensional attack is never best.\n"
                 f"- **EPA lost**: what the gap between Pass % and Best % cost over the calls, "
