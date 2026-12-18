@@ -1,4 +1,4 @@
-"""The app moved to Google Cloud Run. This stub keeps the old Streamlit
+"""The app moved to Google Cloud Run, at a custom domain. This stub keeps the old Streamlit
 Community Cloud address working: every page here links to the same page at
 the new address, with the old link's query string (league, season, game,
 saved position, ...) passed along, so bookmarks open where they were."""
@@ -6,7 +6,7 @@ import urllib.parse
 
 import streamlit as st
 
-NEW_URL = "https://nfl-replay-gibi2uz76a-ew.a.run.app"
+NEW_URL = "https://football.statsonacpuch.uk"
 
 
 def show(page: str = "") -> None:
