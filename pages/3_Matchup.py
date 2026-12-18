@@ -585,7 +585,9 @@ on in 2024 and 2025, from the weeks before it), game results landed a quarter to
 way from the average to the full sum. Shrunk, Proj. came closer to the game than the offense's own number or the league
 average for EPA/play, pass EPA/play and 1st-down rate in both seasons, and about as close for the
 rest. Turnovers and lost possessions, 3rd-down rate, sack rate and the run game carry over least from one game to the
-next: an edge there says more about the season than about the game. The projected EPA/play margin
+next: an edge there says more about the season than about the game. Power Success % (designed runs on 3rd or 4th and
+1–2, the sneaks and the tush push, that earn a first down or score) didn't carry over measurably at all: a team
+has two or three such runs a game, so its edge describes the season, not the game. The projected EPA/play margin
 picked 58–68% of winners opponent-adjusted (60–67% as played); the betting favorite 63–74%. It
 knows nothing of weather, and of injuries only through **w/ lineup**.
 

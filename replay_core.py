@@ -2968,7 +2968,7 @@ def player_season_compare(df: pd.DataFrame, earlier: dict[int, pd.DataFrame], st
 MATCHUP_ROWS = ["EPA/play", "Pass EPA/play", "Rush EPA/play", "Pass SR", "Rush SR", "ED SR", "CMP%",
                 "CPOE", "aDoT", "RYOE/att", "Yds/Play", "Explosive %", "1st Down %", "3rd Down %", "RZ TD%",
                 "Pts/Drive", "RZ Trip TD%", "Turnovers", "Lost Poss.", "Sack %", "QB Hit %",
-                "Stuff %", "Explosive Run %", "Total Yds", "Pass Yds", "Rush Yds", "Plays"]
+                "Stuff %", "Explosive Run %", "Power Success %", "Total Yds", "Pass Yds", "Rush Yds", "Plays"]
 
 
 def matchup_stats(table: pd.DataFrame, missing=frozenset()) -> list[str]:
