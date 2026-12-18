@@ -363,7 +363,7 @@ def snapshot(ctx: GameContext) -> str:
                if not final and not wp.empty else "")
     line = "" if ctx.line_play is None or ctx.line_play.empty else f"""
 
-Line play: each offense's line, so a team's column is also what the other team's defensive front did against it. Dropbacks include sacks and QB hits include sacks; designed runs leave out kneels and scrambles, stuffed = no gain or a loss, explosive = 10+ yards; OL penalties are holding, false starts and ineligible man downfield on the offense, per snap. "pct" is against the same baseline, 100 = best for the offensive line (for Sack %, QB Hit %, Stuff % and OL Penalty %, lower is better).
+Line play: each offense's line, so a team's column is also what the other team's defensive front did against it. Dropbacks include sacks and QB hits include sacks; designed runs leave out kneels and scrambles, stuffed = no gain or a loss, explosive = 10+ yards; power runs are designed runs on 3rd or 4th down with 1–2 yards to go (QB sneaks, the tush push, short-yardage runs), and Power Success % is the share that gained a first down or scored without a lost fumble (a game has few, so treat it as a handful of plays, not a rate); OL penalties are holding, false starts and ineligible man downfield on the offense, per snap. "pct" is against the same baseline, 100 = best for the offensive line (for Sack %, QB Hit %, Stuff % and OL Penalty %, lower is better).
 {_csv(line_table(ctx))}"""
     tend = tendency_table(ctx)
     tend = "" if tend.empty or not tend.filter(like=" plays").to_numpy().any() else f"""

@@ -1229,7 +1229,8 @@ ED SR is the success rate on 1st and 2nd down, passes and runs together. RZ TD% 
 fumbles; Lost Poss. adds turnovers on downs and missed or blocked field goals. Time of possession is read from the game clock within each drive. Line play counts downs
 only: dropbacks (no spikes), Sack % and QB Hit % (hits include sacks) per dropback, designed runs
 (no kneels or scrambles), Stuff % (≤ {STUFF_MAX_YDS} yds) and Explosive Run % (≥ {EXPLOSIVE_RUN_YDS} yds)
-per designed run, and OL Penalty % (the offense's holding, false start and ineligible-downfield
+per designed run, Power Success % per power run (a designed run on 3rd or 4th and 1–2, the sneaks and
+the tush push: the share earning a first down or a touchdown without a lost fumble), and OL Penalty % (the offense's holding, false start and ineligible-downfield
 flags) per snap.
 
 **Over expected.** CPOE is completion % over expected, in percentage points: nflfastR's completion

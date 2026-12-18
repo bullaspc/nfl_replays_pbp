@@ -584,11 +584,18 @@ def stat_distributions(raw_all: pd.DataFrame) -> dict[str, np.ndarray]:
 
 # ---------- Line play ----------
 LINE_ROWS = ["Dropbacks", "Sack %", "QB Hit %", "Designed Runs", "Stuff %",
-             "Explosive Run %", "Snaps", "OL Penalty %"]
-LINE_COUNT_ROWS = {"Dropbacks", "Designed Runs", "Snaps"}
+             "Explosive Run %", "Power Runs", "Power Success %", "Snaps", "OL Penalty %"]
+LINE_COUNT_ROWS = {"Dropbacks", "Designed Runs", "Power Runs", "Snaps"}
 LINE_LOWER_IS_BETTER = {"Sack %", "QB Hit %", "Stuff %", "OL Penalty %"}
 STUFF_MAX_YDS = 0       # a designed run for no gain or a loss
 EXPLOSIVE_RUN_YDS = 10  # as explosive_plays()
+# Short yardage: designed runs on 3rd and 4th down with 1–2 yards to go
+# (sneaks, the tush push, a tight end or back pushing the pile), goal to go
+# included. Power Success % is the share that earn a first down or score
+# without losing the ball (Football Outsiders' Power Success, less its 1st-
+# and 2nd-and-goal runs).
+POWER_DOWNS = (3, 4)
+POWER_MAX_TOGO = 2
 # The penalties that are on the offensive line, as both leagues' text names
 # them: "Offensive Holding" / college "Holding" (the flag must be the
 # offense's, so defensive holding never counts), "False Start", and
@@ -660,9 +667,11 @@ def _line_stats(td: pd.DataFrame) -> dict[str, float]:
     """Line play numbers for offensive plays `td` (one offense's, or what one
     defense faced). Downs only, so two-point tries don't count. Dropbacks are pass attempts
     plus sacks (nflfastR's pass_attempt); QB hits include sacks; designed
-    runs leave out kneels and scrambles; snaps are pass, run and no-play
-    rows, and the penalty rate counts the offense's own holding, false start
-    and ineligible-downfield flags on them (`OL_PENALTY`)."""
+    runs leave out kneels and scrambles; power runs are the designed runs on
+    3rd/4th and 1–2 (`POWER_DOWNS`, `POWER_MAX_TOGO`), a success when it
+    gains a first down or scores without a lost fumble; snaps are pass, run
+    and no-play rows, and the penalty rate counts the offense's own holding,
+    false start and ineligible-downfield flags on them (`OL_PENALTY`)."""
     on_down = td["down"].notna()
     drop = on_down & (td["pass_attempt"].fillna(0) == 1) & (td["qb_spike"].fillna(0) == 0)
     sacks = drop & (td["sack"].fillna(0) == 1)
@@ -673,7 +682,11 @@ def _line_stats(td: pd.DataFrame) -> dict[str, float]:
     snaps = on_down & td["play_type"].isin(["pass", "run", "no_play"])
     flags = (snaps & (td["penalty"].fillna(0) == 1) & (td["penalty_team"] == td["posteam"])
              & desc.str.contains(OL_PENALTY))
+    power = run & td["down"].isin(POWER_DOWNS) & (td["ydstogo"] <= POWER_MAX_TOGO)
+    converted = (((td["first_down"].fillna(0) == 1) | (td["rush_touchdown"].fillna(0) == 1))
+                 & (td["fumble_lost"].fillna(0) == 0))
     n_drop, n_run, n_snaps = int(drop.sum()), int(run.sum()), int(snaps.sum())
+    n_power = int(power.sum())
     return {
         "Dropbacks":       n_drop,
         "Sack %":          _rate(sacks.sum(), n_drop),
@@ -681,6 +694,8 @@ def _line_stats(td: pd.DataFrame) -> dict[str, float]:
         "Designed Runs":   n_run,
         "Stuff %":         _rate((run & (yds <= STUFF_MAX_YDS)).sum(), n_run),
         "Explosive Run %": _rate((run & (yds >= EXPLOSIVE_RUN_YDS)).sum(), n_run),
+        "Power Runs":      n_power,
+        "Power Success %": _rate((power & converted).sum(), n_power),
         "Snaps":           n_snaps,
         "OL Penalty %":    _rate(flags.sum(), n_snaps),
     }
@@ -2111,7 +2126,7 @@ SEASON_PER_GAME = {"Plays", "Pass Plays", "Rush Plays", "Rush+Comp", "Pass Yds",
                    "Total Yds", "Drives", "Turnovers", "Lost Poss.", "Penalties", "Penalty Yds", "TOP",
                    *LINE_COUNT_ROWS}
 # Volumes (and the charting's choices): neither good nor bad, so never colored.
-SEASON_VOLUME = {"Games", "Plays", "Pass Plays", "Rush Plays", "Drives", "Dropbacks", "Designed Runs", "Snaps",
+SEASON_VOLUME = {"Games", "Plays", "Pass Plays", "Rush Plays", "Drives", "Dropbacks", "Designed Runs", "Power Runs", "Snaps",
                  *CHART_STYLE}
 SEASON_COLS = ["Games", *TEAM_STAT_ROWS, *LINE_ROWS]
 # A defense's own penalties aren't "allowed"; they're in the offense table.
