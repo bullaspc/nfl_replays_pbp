@@ -12,7 +12,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from replay_core import (DRAFT_BADGES, draft_note as _draft_tags_note, CHART_LOWER_IS_BETTER, CHART_STYLE, chart_label, PLAYER_COMPARE_STYLE, compare_strength, EDGE_EVEN, GAME_TOTAL_ROWS, LINE_COUNT_ROWS, LINE_LOWER_IS_BETTER, LOWER_IS_BETTER, PLAY_CATS,
+from replay_core import (MIX_TOTAL, DRAFT_BADGES, draft_note as _draft_tags_note, CHART_LOWER_IS_BETTER, CHART_STYLE, chart_label, PLAYER_COMPARE_STYLE, compare_strength, EDGE_EVEN, GAME_TOTAL_ROWS, LINE_COUNT_ROWS, LINE_LOWER_IS_BETTER, LOWER_IS_BETTER, PLAY_CATS,
                          PLAY_SPLIT_GROUPS, NGS_FORMATS, NGS_RATE_COLS, PLAYER_MIN_PLAYS, PLAYER_RATE_COLS, PLAYER_VOLUME_COL, SEASON_PER_GAME, SEASON_VOLUME,
                          SR_METRICS, SR_SUBTOTALS, down_distance, edge_label,
                          field_pos_label, fmt_top, percentile_of, period_label, play_type_label,
@@ -315,6 +315,44 @@ def style_fourth_downs(df: pd.DataFrame):
         styled = smap(styled, _verdict, subset=["Verdict"])
     return styled
 
+
+
+def style_play_mix(df: pd.DataFrame):
+    """A `replay_core.play_mix()` table (situations as rows) or
+    `play_mix_summary()` (stats as rows): rates as percentages, EPA lost
+    amber where the Call isn't Balanced, Call green when balanced, red
+    otherwise; the all-downs row bold."""
+    rows_are_stats = "Call" in df.index
+    pct = ["Open %", "Pass %", "Usual %", "Best %"]
+    epa = ["Pass EPA", "Run EPA"]
+
+    def _css(rule: str) -> dict:
+        return dict(p.split(": ") for p in rule.split("; "))
+
+    def _call(v):
+        return _GOOD if v == "Balanced" else _BAD if isinstance(v, str) and v else ""
+
+    if rows_are_stats:
+        fmt = lambda row: (lambda v: "—" if pd.isna(v) else  # noqa: E731
+                           f"{v:.0%}" if row in pct else f"{v:.1f}" if row == "EPA lost" else str(v))
+        styled = df.style
+        for row in df.index:
+            styled = styled.format(fmt(row), subset=pd.IndexSlice[[row], :])
+        if "EPA lost" in df.index:
+            for team in df.columns:
+                if df.at["Call", team] != "Balanced":
+                    styled = styled.set_properties(subset=pd.IndexSlice[["EPA lost"], [team]],
+                                                   **_css(_CLOSE))
+        return _center(smap(styled, _call, subset=pd.IndexSlice[["Call"], :]))
+    fmt = {**{c: "{:.0%}" for c in pct}, **{c: "{:+.2f}" for c in epa},
+           "EPA lost": "{:.1f}", "Lost/100": "{:.2f}", "Calls": "{:.0f}"}
+    styled = df.style.format({k: v for k, v in fmt.items() if k in df.columns}, na_rep="—")
+    styled = styled.apply(lambda r: ["" if r["Call"] == "Balanced" else _CLOSE for _ in r],
+                          axis=1, subset=[c for c in ("EPA lost", "Lost/100", "Call") if c in df.columns])
+    styled = smap(styled, _call, subset=["Call"])
+    if MIX_TOTAL in df.index:
+        styled = styled.set_properties(subset=pd.IndexSlice[[MIX_TOTAL], :], **{"font-weight": "bold"})
+    return _center(styled)
 
 def style_coach_table(df: pd.DataFrame):
     """The 4th-down coach profiles (replay_core.coach_table()): rates as

@@ -156,6 +156,11 @@ class League:
         if the league has no model to run on them."""
         return None
 
+    def fg_curve(self, season: int, roof) -> np.ndarray | None:
+        """A field goal's make rate from yardline_100 1..99 (index 0 = the 1)
+        in that season and roof; None if the league has no model."""
+        return None
+
     def fourth_down_wp(self, sits: pd.DataFrame) -> pd.DataFrame | None:
         """`core.fourth_down_wp()` on `core.fourth_situations()` rows: the
         offense's win probability after going, kicking and punting; None if
@@ -1002,6 +1007,12 @@ class NFLLeague(League):
         if models is None or states.empty:
             return None
         return nflfastr_models.wp_for_states(states, models)
+
+    def fg_curve(self, season: int, roof) -> np.ndarray | None:
+        _, fg_table, _ = load_nflfastr_models()
+        if fg_table is None:
+            return None
+        return nflfastr_models.fg_make_prob(season, roof, np.arange(1, 100), fg_table)
 
     def fourth_down_wp(self, sits: pd.DataFrame) -> pd.DataFrame | None:
         models, fg_table, _ = load_nflfastr_models()
@@ -1966,6 +1977,23 @@ def season_fourth_downs(league: League, season: int, stamp: str, weeks: tuple[in
     them); empty where the league has no model."""
     return _season_fourth_downs(league.name, season, stamp, tuple(weeks), part)
 
+
+
+@st.cache_data(max_entries=4, show_spinner=False)
+def _season_play_mix(league_name: str, season: int, stamp: str, weeks: tuple[int, int],
+                     part: str) -> pd.DataFrame:
+    league = LEAGUES[league_name]
+    pbp = season_plays(league, season, stamp, weeks, part)
+    teams = sorted(league.season_teams(season, stamp).index)
+    return core.league_play_mix(pbp, teams, situational_baselines(league, season),
+                                pass_rate_table(league.key))
+
+
+def season_play_mix(league: League, season: int, stamp: str, weeks: tuple[int, int],
+                    part: str) -> pd.DataFrame:
+    """Every ranked team's run/pass mix over the selection's whole games
+    (`core.league_play_mix`), fewest EPA lost per 100 calls first."""
+    return _season_play_mix(league.name, season, stamp, tuple(weeks), part)
 
 # ---------- Pre-game preview ----------
 @dataclass

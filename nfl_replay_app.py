@@ -23,7 +23,6 @@ import time
 import streamlit as st
 import pandas as pd
 import plotly.express as px
-from streamlit_autorefresh import st_autorefresh
 
 import fresh  # reload modules a hot update left stale, before importing from them
 fresh.reload_stale()
@@ -43,15 +42,16 @@ from replay_core import (
     FG_RANGE, RUNOFF_SECS, first_downs_to_kick_last, milks_for_kick, HURRY_PLAY_SECS, HURRY_RUNOFF_SECS, HURRY_STOP_SHARE, NET_PUNT, RUN_SECS, SCENARIO_SECS, first_downs_to_kneel, fmt_clock, next_snap, scores_needed,
     clock_stops, plays_left, snap_wp_state, three_and_out, timeouts_left,
     PASS_MARGIN_BINS, PASS_PHASES, PASS_STOP_SHARE, after_three_and_out, pass_phase, pass_rate, runoff_secs,
-    FOURTH_OPTIONS, FOURTH_TOSS_UP, fourth_down_calls, fourth_down_summary, fourth_down_table, fourth_choice_table, fourth_situations,
+    FG_SHOW_FROM, fg_spots, FOURTH_OPTIONS, FOURTH_TOSS_UP, fourth_down_calls, fourth_down_summary, fourth_down_table, fourth_choice_table, fourth_situations,
     snap_fourth_situation, coach_lean_label, coach_probs, kick_options, coach_table, _zone, last_play,
     coach_picks, coach_pick_label,
+    MIX_BOUNDS, MIX_PREDICTABILITY, MIX_PRIOR_PLAYS, MIX_EVEN_Z, MIX_OPEN_WP, MIX_DECIDED_WP, play_mix, play_mix_summary,
 )
 from views import (draft_note, 
     MATCHUP_TINTS, build_plays_df, call_bar_html, drive_field_figure, hex_or_none, keep_screen_awake,
     mobile_css, momentum_figure, pass_tendency_figure, plays_table, run_tendency_figure, scoreboard_html, smap, style_drive_chart,
     stat_table, style_chart_table, style_defense_table, style_fourth_downs, style_fourth_summary, style_kick_log, style_kicking_table, style_line_table, style_matchup_table, style_player_table,
-    style_play_splits, style_scoring_timeline, style_series_table, style_sr_table, style_stat_table, ticker_html, time_bar_html,
+    style_play_mix, style_play_splits, style_scoring_timeline, style_series_table, style_sr_table, style_stat_table, ticker_html, time_bar_html,
     timeout_pips,
 )
 
@@ -66,6 +66,41 @@ st.set_page_config(page_title="Football Replay Boxscore", layout="wide", page_ic
 INTERVALS = [30, 45, 60, 90]
 
 _STATIC_CHART = {"displayModeBar": False, "scrollZoom": False, "doubleClick": False}
+
+
+_TIMER_POLL_SECS = 2
+
+
+def _rerun_every(key: str, secs: float) -> int:
+    """Rerun the whole page every `secs` seconds; returns the tick count.
+
+    Pure Python, in place of the streamlit-autorefresh component, whose
+    frontend Streamlit Community Cloud now and then failed to load ("trouble
+    loading the streamlit_autorefresh.st_autorefresh component"), leaving the
+    page without its timer. A fragment polls every `_TIMER_POLL_SECS`; a run of
+    it alone, once `secs` have passed since the last tick, is a tick: it counts
+    and reruns the app. The run that draws it as part of the page only clears
+    the `_drawn` flag, so a click never counts as a tick. Fragment runs can
+    queue up behind full runs (the ticker's, the AI polls'), so the clock, not
+    the number of runs, decides: no bursts, and a lost run costs one poll.
+    """
+    drawn, count, at = (f"_timer_{key}_drawn", f"_timer_{key}_ticks",
+                        f"_timer_{key}_at")
+    st.session_state[drawn] = True
+    st.session_state.setdefault(at, time.monotonic())
+
+    def _tick() -> None:
+        if st.session_state.pop(drawn, False):
+            return
+        now = time.monotonic()
+        if now - st.session_state.get(at, now) < secs - 0.5:
+            return
+        st.session_state[at] = now
+        st.session_state[count] = st.session_state.get(count, 0) + 1
+        st.rerun(scope="app")
+
+    st.fragment(run_every=min(secs, _TIMER_POLL_SECS))(_tick)()
+    return st.session_state.get(count, 0)
 
 
 def _touch_safe(fig):
@@ -346,22 +381,17 @@ with st.sidebar:
     if not full_game:
         st.caption("Follow live and Auto-advance: **Playback**, under the step buttons.")
     auto_tick = 0
-    # debounce=False on every timer: debounced, the component restarts its
-    # countdown each time the page redraws it, and the fragments below redraw
-    # it all the time (the ticker every 30s, the AI polls every 3s), so a 30s
-    # or longer timer would rarely or never fire.
     if follow_live:
         # Fast enough that the delay above is honoured to within ~10s.
-        st_autorefresh(interval=10_000, debounce=False, key="live_follow")
+        _rerun_every("live_follow", 10)
     elif auto:
         # The timer's tick count: a play is revealed only when it changes (see
         # the play cursor below), not on every rerun.
-        auto_tick = st_autorefresh(interval=refresh_interval * 1000, debounce=False,
-                                   key="autorefresh")
+        auto_tick = _rerun_every("autorefresh", refresh_interval)
     elif source == "live" and live_state != "post":
         # Keep pulling new plays in. This only makes them available to the
         # ▶ buttons — it never moves the cursor or unlocks anything.
-        st_autorefresh(interval=30_000, debounce=False, key="live_refresh")
+        _rerun_every("live_refresh", 30)
     awake = st.checkbox("Keep screen awake", value=True,
                         help="Stops your phone from dimming or locking while this "
                              "page is open. Needs HTTPS and a recent browser "
@@ -894,6 +924,18 @@ if _area == "Game":
                                     leagues.stat_baselines(league, season), final=_final))
         st.caption(f"Colors show percentile vs {league.baseline_label} (game totals once the game "
                    "is over) · every stat: **Teams** → Stats")
+        # ---------- Run/pass mix ----------
+        st.subheader("Run/pass mix", anchor="run-pass-mix")
+        _mix = play_mix_summary(revealed, [away, home], leagues.situational_baselines(league, season),
+                                leagues.pass_rate_table(league.key))
+        if _mix.empty:
+            st.caption("No passes or runs yet.")
+        else:
+            stat_table(style_play_mix(_mix))
+            st.caption("Pass % called vs the best mix given how passes and runs have worked "
+                       "(the league's usual EPA early on, this game's as it goes), the score and "
+                       "clock, and the need to stay unpredictable; EPA lost to the gap · by "
+                       "situation: **Teams** → Run/pass mix")
 
     # ---------- Current drive ----------
     if not revealed.empty:
@@ -1027,6 +1069,27 @@ if _area == "Game":
             _bits.append(f"{fmt_clock(_qclock)} left in {period_label(_snap.qtr)}")
             _bits.append("clock running" if _snap.running else "clock stopped")
         st.caption(" · ".join(_bits) + " (estimated from the last play)")
+
+        # The field goal from this spot, and where it gets to FG_LEVELS make rates.
+        if not _snap.kickoff and _snap.yardline_100 <= FG_SHOW_FROM:
+            _fg_roof = revealed["roof"].dropna().iloc[-1] if revealed["roof"].notna().any() else None
+            _curve = league.fg_curve(season, _fg_roof)
+            if _curve is not None:
+                _yl = int(round(_snap.yardline_100))
+                _fg_now = _curve[min(max(_yl, 1), 99) - 1]
+                _lvls = []
+                for _lv, _spot in fg_spots(_curve).items():
+                    if _spot is None:
+                        continue
+                    if _yl <= _spot:
+                        _lvls.append(f"{_lv:.0%} ✓")
+                    else:
+                        _lvls.append(f"{_lv:.0%} at the {field_pos_label({'yardline_100': _spot})} "
+                                     f"({_spot + 17} yd, {_yl - _spot} more yard{'s' if _yl - _spot > 1 else ''})")
+                st.markdown(f"Field goal from here: **{_yl + 17} yards, good {_fg_now:.0%}**"
+                            + (" · " + " · ".join(_lvls) if _lvls else ""))
+                st.caption("nflfastR's make rate by spot, kicking era and roof; a try's length is the spot "
+                           "+ 17 (the 10-yard end zone and the hold 7 yards back). ✓ = already there.")
 
         # The call teams make here: a trailing offense throws more, the later it gets.
         _down, _dist = (1, 10.0) if _snap.kickoff else (_snap.down, _snap.ydstogo)
@@ -1579,7 +1642,7 @@ elif _area == "Flow":
 # How each team is playing, a tab each: the team stats, by down and distance,
 # the line, kicking, run and pass tendencies, and charting.
 elif _area == "Teams":
-    _tt = st.tabs(["Stats", "Situations", "Line", "Kicking", "Tendencies", "Charting"])
+    _tt = st.tabs(["Stats", "Situations", "Run/pass mix", "Line", "Kicking", "Tendencies", "Charting"])
     with _tt[0]:
         stat_df = team_stats(revealed, home, away)
         _baselines = leagues.stat_baselines(league, season)
@@ -1622,6 +1685,51 @@ elif _area == "Teams":
                    "no kneels or spikes. Colors show percentile vs team games in the "
                    f"{league.baseline_label}.")
     with _tt[2]:
+        _mix_base = leagues.situational_baselines(league, season)
+        _mix_rates = leagues.pass_rate_table(league.key)
+        col_a, col_h = st.columns(2)
+        for col, team in [(col_a, away), (col_h, home)]:
+            with col:
+                st.markdown(f"**{_names.get(team, team)}**")
+                _tm_mix = play_mix(revealed, team, _mix_base, _mix_rates)
+                if _tm_mix.empty:
+                    st.caption("No passes or runs yet.")
+                else:
+                    stat_table(style_play_mix(_tm_mix))
+        with st.expander("How to read the run/pass mix", expanded=False, key="_exp_mix_help"):
+            st.markdown(
+                f"Each down group × distance of the Situations tab, for the offense's passes and "
+                f"runs (no kneels or spikes; scrambles count as runs, sacks as passes).\n\n"
+                f"- **Pass %**: how often it passed. **Usual %**: how often offenses pass in the "
+                f"same down, distance, score and clock (the Game area's play-call model), so a team "
+                f"trailing late is expected to throw.\n"
+                f"- **Pass EPA / Run EPA**: what each call is worth here: the {league.baseline_label}'s "
+                f"usual EPA/play, weighed against this game's own as if worth {MIX_PRIOR_PLAYS} plays. "
+                f"Early in the game it's mostly the league's; the more snaps of a kind, the more "
+                f"it's this game's (snaps a penalty wiped out count, as in Situations; garbage-time "
+                f"snaps count only as much as Open % below).\n"
+                f"- **Open %**: how much the score and clock left the calls to EPA. A call counts "
+                f"fully while the offense's win probability is between {MIX_OPEN_WP:.0%} and "
+                f"{1 - MIX_OPEN_WP:.0%}, not at all under {MIX_DECIDED_WP:.0%} or over "
+                f"{1 - MIX_DECIDED_WP:.0%} (the game decided), and half or a quarter in the last "
+                f"2:00 of a half and the 4th's last 5:00, when time and timeouts drive the call. "
+                f"EPA doesn't see the clock: a leader running it out or a trailer throwing isn't a "
+                f"mistake, so there the best call is the usual one for that score and time.\n"
+                f"- **Best %**: the mix that gets the most out of them while staying unpredictable: "
+                f"the further a mix strays from what defenses expect, the more they key on it, so "
+                f"each call's best is its Usual % moved by the EPA gap as far as Open % allows "
+                f"(0.10 EPA/play → "
+                f"{0.10 / (2 * MIX_PREDICTABILITY):.0%}), and never under {MIX_BOUNDS[0]:.0%} or over "
+                f"{MIX_BOUNDS[1]:.0%} passes: a one-dimensional attack is never best.\n"
+                f"- **EPA lost**: what the gap between Pass % and Best % cost over the calls, "
+                f"beyond the gap a team mixing perfectly would show by chance over that few calls. "
+                f"**Call**: Balanced while the gap is within what chance gives a team mixing at "
+                f"Best % over that many calls ({MIX_EVEN_Z} standard errors), else which way it "
+                f"should have leaned.\n\n"
+                f"A model of the trade-off, not a grade of each call: it doesn't see the defense's "
+                f"personnel, the matchups or the weather, and how strongly defenses punish a "
+                f"lean is a set value, not fitted.")
+    with _tt[3]:
         st.caption(f"Each team's offensive line; the other column is its defensive front's side. "
                    f"Colors show percentile vs {league.baseline_label} · green = top · red = bottom")
         line_df = line_play_stats(revealed, home, away, drop=_line_drop)
@@ -1630,7 +1738,7 @@ elif _area == "Teams":
                    f"kneels and scrambles: stuffed = no gain or a loss, explosive = {EXPLOSIVE_RUN_YDS}+ yards. "
                    f"OL penalties: holding, false starts and ineligible man downfield on the "
                    f"offense, per snap (pass, run or no-play).")
-    with _tt[3]:
+    with _tt[4]:
         # Each team's kicking and punting totals so far (field goals made/attempted
         # overall and by distance, the longest, extra points; punts with gross and net
         # average). Its kickers and punters are in Players, every kick in Plays.
@@ -1642,7 +1750,7 @@ elif _area == "Teams":
                    + ("Kickers and punters are hidden with the player leaders (Spoiler shield)."
                       if hide_leaders else
                       "Each kicker and punter: **Players**; every field goal try and punt: **Plays** → Kicks."))
-    with _tt[4]:
+    with _tt[5]:
         _tend_downs = st.segmented_control("Downs", list(TENDENCY_DOWNS), default="All downs",
                                            key="_tend_downs", label_visibility="collapsed",
                                            persist_state="page") or "All downs"
@@ -1676,7 +1784,7 @@ elif _area == "Teams":
                        f"{league.baseline_label}.")
         elif not revealed.empty:
             st.caption("This game's play text gives no run or pass directions.")
-    with _tt[5]:
+    with _tt[6]:
         # Over the revealed plays only, like every section: the charting is per play
         # (FTN's rows by play id, the text's formation), so it grows snap by snap and
         # nothing past the cursor is read. Whether FTN has charted the game at all is

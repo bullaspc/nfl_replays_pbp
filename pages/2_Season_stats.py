@@ -20,7 +20,8 @@ fresh.reload_stale()
 import leagues
 import spoilers
 from rosters import load_roster, roster_groups, roster_table
-from replay_core import (FRANCHISE_MOVES, SEASON_ADJUST_SKIP,
+from replay_core import (FRANCHISE_MOVES, SEASON_ADJUST_SKIP, MIX_DECIDED_WP, MIX_OPEN_WP,
+    MIX_PREDICTABILITY, MIX_BOUNDS, MIX_EVEN_Z, season_play_mix,
     ADJUST_MAX_PASSES, CHART_ROWS, CLASS_COL, COMPARE_ABS_FULL, COMPARE_FULL_PCT, COMPARE_MODES, PLAYER_LOWER_IS_BETTER, EXPLOSIVE_RUN_YDS, HEAVY_BOX, LINE_ROWS, NGS_CHART_COLS, NGS_COLS, NGS_GLOSSARY,
     NGS_RATE_COLS, PLAYER_GLOSSARY, SCATTER_HIGHER_IS_BETTER, SCATTER_LOWER_IS_BETTER,
     PLAYER_MIN_PLAYS, PLAYER_VOLUME_COL, FG_BANDS, KICK_GLOSSARY, KICK_MIN_PER_GAME, KICK_RATE_COLS,
@@ -34,7 +35,7 @@ from replay_core import (FRANCHISE_MOVES, SEASON_ADJUST_SKIP,
     FOURTH_FG_MAX, FOURTH_PLAY_SECS, FOURTH_PUNT_MIN, FOURTH_TOSS_UP, _ordinal, fourth_down_summary,
     fourth_down_table, COACH_ZONE_LABELS, COACH_ZONES, coach_table,
 )
-from views import (draft_note, 
+from views import (draft_note, style_play_mix, 
     mobile_css, section_nav, pass_tendency_figure, player_scatter_figure, run_tendency_figure, stat_table,
     team_scatter_figure,
     style_availability_summary, SCATTER_MAX_LABELS,
@@ -537,7 +538,8 @@ with tab_team:
     section_nav([("Season", "ss-season")]
                 + ([("Compare", "ss-compare")] if CAN_COMPARE else [])
                 + [("Schedule", "ss-schedule"),
-                 ("Situations", "ss-situations"), ("Tendencies", "ss-tendencies")]
+                 ("Situations", "ss-situations"), ("Run/pass mix", "ss-mix"),
+                 ("Tendencies", "ss-tendencies")]
                 + ([("Charting", "ss-charting")] if team_charting else [])
                 + [("Leaders", "ss-leaders")]
                 + ([("4th downs", "ss-fourth")] if CAN_COMPARE else [])
@@ -644,6 +646,53 @@ with tab_team:
                "team's season: green = top, red = bottom."
                + (f" {team_name}'s numbers are adjusted for the defenses faced; the league's are as "
                   "played." if adjusted else ""))
+
+    # Run/pass mix: the replay's section over the selection's whole games (the
+    # score before each snap and the clock phases need them), so the situation
+    # filters and opponent adjustment don't apply; the venue does.
+    st.markdown("<span id='ss-mix'></span>**Run/pass mix**", unsafe_allow_html=True)
+    mix_season, mix_games = season_play_mix(
+        all_plays, team, leagues.situational_baselines(league, season),
+        leagues.pass_rate_table(league.key), VENUES[venue])
+    if mix_season.empty:
+        st.caption("No passes or runs in this selection.")
+    else:
+        mix_all = leagues.season_play_mix(league, season, stamp, weeks, part)
+        tot = mix_season.loc["All downs"]
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Pass %", f"{tot['Pass %']:.0%}", help=f"of {int(tot['Calls'])} calls")
+        c2.metric("Best %", f"{tot['Best %']:.0%}",
+                  help=f"usual for the scores and clocks it played in: {tot['Usual %']:.0%}")
+        c3.metric("EPA lost / 100 calls", f"{100 * tot['EPA lost'] / tot['Calls']:.2f}",
+                  help=f"{tot['EPA lost']:.1f} EPA over the selection")
+        c4.metric("Call", tot["Call"])
+        if team in mix_all.index and not VENUES[venue]:
+            st.caption(f"{_ordinal(list(mix_all.index).index(team) + 1)} of {len(mix_all)} in EPA "
+                       "lost per 100 calls (1st = fewest).")
+        stat_table(style_play_mix(mix_season))
+        with st.expander(f"Run/pass mix by game ({len(mix_games)})", expanded=False,
+                         key="_ss_exp_mix_games"):
+            stat_table(style_play_mix(mix_games.assign(Opp=mix_games["Opp"].map(
+                lambda o: o.split(" ")[0] + " " + _nm(o.split(" ", 1)[1])))), hide_index=True)
+            st.caption("Each game as the replay's Game area shows it at the final whistle: the "
+                       "league's usual EPA weighed against that game's own.")
+        with st.expander("Every team", expanded=False, key="_ss_exp_mix_league"):
+            stat_table(style_play_mix(mix_all.rename(index=_nm)))
+            st.caption("Every team's season, all venues, fewest EPA lost per 100 calls first.")
+        st.caption(
+            "Each down group × distance: Pass % called vs Usual % (how often offenses pass at "
+            "that down, distance, score and clock) and Best %, the mix that gets the most out of "
+            "how passes and runs worked (the league's usual EPA weighed against the season's "
+            "own) while staying unpredictable: each call's usual rate moved by the EPA gap "
+            f"(0.10 EPA/play → {0.10 / (2 * MIX_PREDICTABILITY):.0%}) as far as the game was "
+            f"open (Open %: full with the offense's win probability within "
+            f"{MIX_OPEN_WP:.0%}–{1 - MIX_OPEN_WP:.0%}, none past "
+            f"{MIX_DECIDED_WP:.0%}/{1 - MIX_DECIDED_WP:.0%}, less in a half's last minutes), "
+            f"within {MIX_BOUNDS[0]:.0%}–{MIX_BOUNDS[1]:.0%}. EPA lost is what the gap cost beyond "
+            f"chance; Call is Balanced within {MIX_EVEN_Z} standard errors. Whole games of the "
+            "selection's weeks and venue, as played: the situation filters and opponent "
+            "adjustment don't apply. Over a season even a small lean is more than chance, so "
+            "EPA lost per 100 calls says more than the Call.")
 
     st.markdown("<span id='ss-tendencies'></span>**Tendencies**", unsafe_allow_html=True)
     tend_downs = st.segmented_control("Downs", list(TENDENCY_DOWNS), default="All downs",
