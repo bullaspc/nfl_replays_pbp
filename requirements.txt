@@ -1,5 +1,5 @@
 setuptools>=68.0.0
-streamlit
+streamlit>=1.68  # st.App routes (serve.py)
 pandas>=2.2,<3
 nflreadpy>=0.1.5
 numpy
