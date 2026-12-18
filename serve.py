@@ -63,7 +63,13 @@ def page_paths() -> list[str]:
 
 
 def _base(request) -> str:
-    return (os.environ.get("SITE_URL") or str(request.base_url)).rstrip("/")
+    site = os.environ.get("SITE_URL")
+    if site:
+        return site.rstrip("/")
+    # Read Cloud Run's forwarded scheme here: uvicorn trusts the header only
+    # from localhost, so request.url says http behind Cloud Run's front end.
+    scheme = request.headers.get("x-forwarded-proto", request.url.scheme).split(",")[0].strip()
+    return f"{scheme}://{request.url.netloc}"
 
 
 @lru_cache(maxsize=1)
