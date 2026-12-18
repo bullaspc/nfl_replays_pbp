@@ -1736,6 +1736,9 @@ elif _area == "Teams":
         stat_table(style_line_table(line_df, leagues.line_baselines(league, season)))
         st.caption(f"Dropbacks include sacks; QB hits include sacks. Designed runs leave out "
                    f"kneels and scrambles: stuffed = no gain or a loss, explosive = {EXPLOSIVE_RUN_YDS}+ yards. "
+                   f"Power runs: designed runs on 3rd or 4th and 1–2 (sneaks, the tush push), "
+                   f"a success when they earn a first down or score without a lost fumble; "
+                   f"a game has only a few, so one run swings the rate. "
                    f"OL penalties: holding, false starts and ineligible man downfield on the "
                    f"offense, per snap (pass, run or no-play).")
     with _tt[4]:
