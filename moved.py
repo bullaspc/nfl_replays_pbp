@@ -6,7 +6,7 @@ import urllib.parse
 
 import streamlit as st
 
-NEW_URL = "https://football.statsonacpuch.uk"
+NEW_URL = "https://football.statsonacouch.uk"
 
 
 def show(page: str = "") -> None:
