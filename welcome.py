@@ -26,7 +26,10 @@ import leagues
 import scoreboard
 import spoilers
 
-COOKIE = "replay_welcomed"
+COOKIE = "replay_welcomed_1d"
+# The year-long cookie before COOKIE_DAYS was 1: renamed so those browsers see
+# the welcome again, and deleted by remember().
+OLD_COOKIE = "replay_welcomed"
 COOKIE_DAYS = 1  # the welcome shows again a day later
 
 MODES = {
@@ -201,4 +204,5 @@ def remember() -> None:
     `st.context.cookies`); after that it shows again."""
     st.html(f"""<script>
 document.cookie = "{COOKIE}=1; max-age={COOKIE_DAYS * 86400}; path=/; SameSite=Lax";
+document.cookie = "{OLD_COOKIE}=; max-age=0; path=/; SameSite=Lax";
 </script>""", unsafe_allow_javascript=True)
