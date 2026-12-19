@@ -184,7 +184,7 @@ def boxscore(revealed: pd.DataFrame, home: str, away: str) -> pd.DataFrame:
 def _rate(num: float, den: float) -> float:
     return num / den if den > 0 else float("nan")
 
-LOWER_IS_BETTER = {"Turnovers", "Lost Poss.", "Penalties", "Penalty Yds"}
+LOWER_IS_BETTER = {"Turnovers", "Lost Poss.", "Penalties", "Penalty Yds", "Havoc %"}
 
 
 def _lost_possessions(td: pd.DataFrame, tos: int) -> int:
@@ -292,18 +292,116 @@ def _ryoe(td: pd.DataFrame) -> float:
 
 TEAM_STAT_ROWS = [
     "Plays", "Pass Plays", "Rush Plays", "Rush+Comp",
-    "Pass Yds", "Rush Yds", "Total Yds", "Yds/Play", "Explosive %",
+    "Pass Yds", "Rush Yds", "Total Yds", "Yds/Play", "Yds/Dropback", "Explosive %",
     "CMP%", "CPOE", "aDoT", "RYOE/att",
     "Pass EPA/play", "Rush EPA/play", "EPA/play",
-    "Pass SR", "Rush SR", "ED SR",
-    "1st Down %", "3rd Down %", "RZ TD%",
-    "Drives", "Pts/Drive", "RZ Trip TD%",
+    "Pass SR", "Rush SR", "SR", "ED SR",
+    "1st Down %", "3rd Down %", "RZ TD%", "Havoc %",
+    "Drives", "Avg Start", "Plays/Drive", "Yds/Drive", "Avail Yds %", "Pts/Drive",
+    "Scoring Opps", "Pts/Opp", "RZ Trip TD%",
+    "Total EPA", "Off. EPA", "ST EPA", "Penalty EPA",
     "Turnovers", "Lost Poss.", "Penalties", "Penalty Yds", "TOP",
 ]
+# The Teams area's Stats tab draws them a table per group (Game on Paper's
+# layout): every row of TEAM_STAT_ROWS in exactly one.
+TEAM_STAT_GROUPS = {
+    "Overall": ["EPA/play", "SR", "Yds/Play", "Pass EPA/play", "Rush EPA/play", "Yds/Dropback",
+                "Pass SR", "Rush SR", "ED SR", "Explosive %", "1st Down %", "3rd Down %", "RZ TD%",
+                "Havoc %", "CMP%", "CPOE", "aDoT", "RYOE/att"],
+    "Drives": ["Drives", "Avg Start", "Plays/Drive", "Yds/Drive", "Avail Yds %", "Pts/Drive",
+               "Scoring Opps", "Pts/Opp", "RZ Trip TD%"],
+    "Expected points": ["Total EPA", "Off. EPA", "ST EPA", "Penalty EPA"],
+    "Box score": ["Plays", "Pass Plays", "Rush Plays", "Rush+Comp", "Pass Yds", "Rush Yds",
+                  "Total Yds", "Turnovers", "Lost Poss.", "Penalties", "Penalty Yds", "TOP"],
+}
 
 
 # A pass of 20+ yards or a run of 10+ (`EXPLOSIVE_RUN_YDS`) is explosive.
 EXPLOSIVE_PASS_YDS = 20
+# A drive with a snap at or inside the opponent's 40 is a scoring opportunity
+# (Bill Connelly's "trips inside the 40", Game on Paper's Scoring Opportunities).
+SCORING_OPP_YDS = 40
+
+# ---------- Total EPA: offense, special teams, penalties ----------
+# Every row's EPA belongs to at most one part (so the parts add up to Total
+# EPA): "Off. EPA" the passes and runs EPA/play counts (a snap a penalty
+# wiped out included), "ST EPA" kickoffs, punts, field goal tries and extra
+# points (their returns included), "Penalty EPA" the other accepted
+# penalties that wiped a play out (a false start, offside, a flag on a kick
+# that's retried). The offense's EPA is its own; special teams and penalties
+# are net, as each play's EPA belongs to the team with the ball (nflfastR's
+# posteam, the receiving team on a kickoff) and the same amount, the other
+# way, to the other team, so a return touchdown counts for the returners
+# and a false start for the defense. Timeouts and the like have no part.
+SPECIAL_TEAMS_PLAYS = ("kickoff", "punt", "field_goal", "extra_point")
+EPA_PARTS = ("Off. EPA", "ST EPA", "Penalty EPA")
+NET_EPA_PARTS = ("ST EPA", "Penalty EPA")
+
+
+def epa_parts(plays: pd.DataFrame) -> pd.Series:
+    """Which part of Total EPA (`EPA_PARTS`) each row's EPA is, None for none."""
+    null_pass, null_rush = nullified_snaps(plays)
+    off = ((plays["pass_attempt"].fillna(0) == 1) | (plays["rush_attempt"].fillna(0) == 1)
+           | null_pass | null_rush)
+    st_ = plays["play_type"].isin(SPECIAL_TEAMS_PLAYS) & ~off
+    pen = (plays["play_type"] == "no_play") & (plays["penalty"].fillna(0) == 1) & ~off
+    return pd.Series(np.select([off, st_, pen], list(EPA_PARTS), default=None),
+                     index=plays.index, dtype=object)
+
+
+def team_epa(plays: pd.DataFrame, team: str, parts: pd.Series | None = None) -> pd.Series:
+    """Each row's EPA credited to `team` (0 where none is): its offense's
+    passes and runs, plus or minus the special teams and penalty plays it was
+    in (`epa_parts`)."""
+    parts = epa_parts(plays) if parts is None else parts
+    epa = plays["epa"].astype(float).fillna(0.0)
+    pos, de = plays["posteam"] == team, plays["defteam"] == team
+    net = parts.isin(NET_EPA_PARTS)
+    return (epa.where((parts == "Off. EPA") & pos, 0.0) + epa.where(net & pos, 0.0)
+            - epa.where(net & de, 0.0))
+
+
+def net_epa_parts(plays: pd.DataFrame, team: str) -> dict:
+    """{"ST EPA": …, "Penalty EPA": …}: `team`'s net special teams and penalty
+    EPA over `plays`."""
+    plays = plays[(plays["posteam"] == team) | (plays["defteam"] == team)]
+    parts = epa_parts(plays)
+    credit = team_epa(plays, team, parts)
+    return {p: float(credit[parts == p].sum()) for p in NET_EPA_PARTS}
+
+
+def cumulative_epa(revealed: pd.DataFrame, teams: list[str]) -> pd.DataFrame:
+    """The rows of `revealed` that move a team's Total EPA, one per team and
+    row (index: the row's): team, part (`EPA_PARTS`), epa (credited to the
+    team, `team_epa`) and each part's running total and Total EPA's, so far."""
+    parts = epa_parts(revealed)
+    out = []
+    for team in teams:
+        credit = team_epa(revealed, team, parts)
+        mine = parts.notna() & ((revealed["posteam"] == team)
+                                | (parts.isin(NET_EPA_PARTS) & (revealed["defteam"] == team)))
+        df = pd.DataFrame({"team": team, "part": parts[mine], "epa": credit[mine]})
+        for p in EPA_PARTS:
+            df[p] = df["epa"].where(df["part"] == p, 0.0).cumsum()
+        df["Total EPA"] = df["epa"].cumsum()
+        out.append(df)
+    return pd.concat(out) if out else pd.DataFrame(
+        columns=["team", "part", "epa", *EPA_PARTS, "Total EPA"])
+
+
+def _havoc_rate(td: pd.DataFrame, sc_mask: pd.Series) -> float:
+    """Havoc % over the snaps in `sc_mask` (no kneels or spikes): the share
+    the defense disrupted with a tackle for loss (a sack, or a real pass or
+    run that lost yards), an interception, a forced fumble or a lost one, or
+    a pass defensed. Lower is better for the offense."""
+    snaps = sc_mask & (td["qb_kneel"].fillna(0) == 0) & (td["qb_spike"].fillna(0) == 0)
+    loss = (td["play_type"] != "no_play") & (td["yards_gained"].fillna(0) < 0)
+    havoc = ((td["sack"].fillna(0) == 1) | loss | (td["interception"].fillna(0) == 1)
+             | (td["fumble_lost"].fillna(0) == 1))
+    for col in ("forced_fumble_player_1_player_name", "pass_defense_1_player_name"):
+        if col in td.columns:
+            havoc |= td[col].notna()
+    return _rate(int((snaps & havoc).sum()), int(snaps.sum()))
 
 
 def _drive_keys(td: pd.DataFrame) -> pd.Series:
@@ -315,29 +413,65 @@ def _drive_keys(td: pd.DataFrame) -> pd.Series:
 def _yards_drives(td: pd.DataFrame, sc_mask: pd.Series, total_yds: float) -> dict:
     """Yds/Play and Explosive % over the snaps in `sc_mask`, then the drive
     outcomes of the offense in `td`: Drives (with a down snapped: a kickoff
-    returned for a score isn't one), Pts/Drive (its own touchdowns, field
-    goals and tries; not the defense's or a return team's) and RZ Trip TD%
-    (drives with a snap at or inside the opponent's 20 that end in its
-    touchdown)."""
+    returned for a score isn't one), Avg Start (the first snap's yard line,
+    from the offense's own goal line), Plays/Drive and Yds/Drive (passes and
+    runs, net yards), Avail Yds % (the yards gained of those in front of it
+    at the start, a touchdown drive gaining them all), Pts/Drive (its own
+    touchdowns, field goals and tries; not the defense's or a return
+    team's), Scoring Opps (drives with a snap at or inside the opponent's
+    40, `SCORING_OPP_YDS`) and Pts/Opp, and RZ Trip TD% (drives with a snap
+    at or inside the opponent's 20 that end in its touchdown)."""
     plays = int(sc_mask.sum())
     explosive = sc_mask & (
         ((td["pass_attempt"].fillna(0) == 1) & (td["passing_yards"].fillna(0) >= EXPLOSIVE_PASS_YDS)) |
         ((td["rush_attempt"].fillna(0) == 1) & (td["rushing_yards"].fillna(0) >= EXPLOSIVE_RUN_YDS)))
     keys = _drive_keys(td)
-    drives = set(keys[td["down"].notna()])
+    snapped = td["down"].notna()
+    drives = set(keys[snapped])
     on_drive = keys.isin(drives)
     off_td = on_drive & ((td["pass_touchdown"].fillna(0) == 1) | (td["rush_touchdown"].fillna(0) == 1))
-    points = (6 * int(off_td.sum())
-              + 3 * int((on_drive & (td["field_goal_result"] == "made")).sum())
-              + int((on_drive & (td["extra_point_result"] == "good")).sum())
-              + 2 * int((on_drive & (td["two_point_conv_result"] == "success")).sum()))
-    rz_trips = set(keys[sc_mask & (td["yardline_100"].fillna(100) <= 20)])
+    row_pts = (6 * off_td.astype(int)
+               + 3 * (on_drive & (td["field_goal_result"] == "made")).astype(int)
+               + (on_drive & (td["extra_point_result"] == "good")).astype(int)
+               + 2 * (on_drive & (td["two_point_conv_result"] == "success")).astype(int))
+    points = int(row_pts.sum())
+    yl = td["yardline_100"]
+    rz_trips = set(keys[sc_mask & (yl.fillna(100) <= 20)])
     rz_tds = rz_trips & set(keys[off_td])
+
+    # Per drive (numpy, as the baselines run this for every team-game): its
+    # yards (as Total Yds: net passing, rushing), snaps, points, whether it
+    # reached the 40 and where its first snap was.
+    sacks = (td["sack"].fillna(0) == 1) & (td["play_type"] != "no_play")
+    row_yds = (td["passing_yards"].fillna(0) + td["rushing_yards"].fillna(0)
+               + td["yards_gained"].fillna(0).where(sacks, 0.0))
+    on = on_drive.to_numpy()
+    codes, uniq = pd.factorize(keys[on_drive])  # drives in the order they start
+    n = len(uniq)
+
+    def _per(s: pd.Series) -> np.ndarray:
+        return np.bincount(codes, weights=s.to_numpy(dtype=float)[on], minlength=n)
+
+    yds, snaps, pts = _per(row_yds), _per(sc_mask), _per(row_pts)
+    td_drive = _per(off_td) > 0
+    opp = _per(snapped & (yl.fillna(100) <= SCORING_OPP_YDS)) > 0
+    first = (snapped & yl.notna()).to_numpy()[on]
+    start = np.full(n, np.nan)
+    _, at = np.unique(codes[first], return_index=True)
+    start[codes[first][at]] = yl.to_numpy(dtype=float)[on][first][at]
+    valid = ~np.isnan(start)
+    gained = np.minimum(np.where(td_drive, start, np.maximum(yds, 0.0)), start)[valid]
     return {
         "Yds/Play": _rate(total_yds, plays),
         "Explosive %": _rate(int(explosive.sum()), plays),
         "Drives": len(drives),
+        "Avg Start": float((100 - start[valid]).mean()) if valid.any() else float("nan"),
+        "Plays/Drive": _rate(float(snaps.sum()), n),
+        "Yds/Drive": _rate(float(yds.sum()), n),
+        "Avail Yds %": _rate(float(gained.sum()), float(start[valid].sum())),
         "Pts/Drive": _rate(points, len(drives)),
+        "Scoring Opps": int(opp.sum()),
+        "Pts/Opp": _rate(float(pts[opp].sum()), int(opp.sum())),
         "RZ Trip TD%": _rate(len(rz_tds), len(rz_trips)),
     }
 
@@ -345,7 +479,9 @@ def _yards_drives(td: pd.DataFrame, sc_mask: pd.Series, total_yds: float) -> dic
 def _team_col(plays: pd.DataFrame, team: str, side: str = "posteam") -> list:
     """One team's Team stats (`TEAM_STAT_ROWS` order) over `plays`: its
     offense with side="posteam", or what its defense allowed with
-    side="defteam". Penalties are always the team's own."""
+    side="defteam". Penalties are always the team's own. Special teams and
+    penalty EPA are the team's net (`epa_parts`), and with side="defteam" its
+    opponents', so Total EPA is what they totalled against it."""
     td = plays[plays[side] == team]
 
     pass_mask = td["pass_attempt"].fillna(0) == 1
@@ -396,38 +532,44 @@ def _team_col(plays: pd.DataFrame, team: str, side: str = "posteam") -> list:
     penalty_yds = int(plays.loc[pen_mask, "penalty_yards"].fillna(0).sum())
     yd = _yards_drives(td, scrimmage_mask, pass_yds + rush_yds)
 
-    return [
-        total_plays,
-        pass_plays,
-        rush_plays,
-        comp_rush,
-        pass_yds,
-        rush_yds,
-        pass_yds + rush_yds,
-        yd["Yds/Play"],
-        yd["Explosive %"],
-        _rate(cmp, pass_plays),
-        cpoe,
-        adot if not pd.isna(adot) else float("nan"),
-        ryoe,
-        _rate(pass_epa, int(epa_pass.sum())),
-        _rate(rush_epa, int(epa_rush.sum())),
-        _rate(total_epa, int(epa_snaps.sum())),
-        _rate(pass_sr, int(epa_pass.sum())),
-        _rate(rush_sr, int(epa_rush.sum())),
-        ed_sr,
-        _rate(first_downs, total_plays),
-        _rate(third_conv, third_conv + third_fail),
-        _rate(rz_td, rz_plays),
-        yd["Drives"],
-        yd["Pts/Drive"],
-        yd["RZ Trip TD%"],
-        tos,
-        _lost_possessions(td, tos),
-        penalties,
-        penalty_yds,
-        top,
-    ]
+    net = net_epa_parts(plays, team)
+    if side != "posteam":  # the opponents' net is the team's, the other way
+        net = {k: -v for k, v in net.items()}
+    stats = {
+        "Plays": total_plays,
+        "Pass Plays": pass_plays,
+        "Rush Plays": rush_plays,
+        "Rush+Comp": comp_rush,
+        "Pass Yds": pass_yds,
+        "Rush Yds": rush_yds,
+        "Total Yds": pass_yds + rush_yds,
+        "Yds/Dropback": _rate(pass_yds, pass_plays),
+        "CMP%": _rate(cmp, pass_plays),
+        "CPOE": cpoe,
+        "aDoT": adot if not pd.isna(adot) else float("nan"),
+        "RYOE/att": ryoe,
+        "Pass EPA/play": _rate(pass_epa, int(epa_pass.sum())),
+        "Rush EPA/play": _rate(rush_epa, int(epa_rush.sum())),
+        "EPA/play": _rate(total_epa, int(epa_snaps.sum())),
+        "Pass SR": _rate(pass_sr, int(epa_pass.sum())),
+        "Rush SR": _rate(rush_sr, int(epa_rush.sum())),
+        "SR": _rate(pass_sr + rush_sr, int(epa_snaps.sum())),
+        "ED SR": ed_sr,
+        "1st Down %": _rate(first_downs, total_plays),
+        "3rd Down %": _rate(third_conv, third_conv + third_fail),
+        "RZ TD%": _rate(rz_td, rz_plays),
+        "Havoc %": _havoc_rate(td, scrimmage_mask),
+        **yd,
+        "Total EPA": float(total_epa) + net["ST EPA"] + net["Penalty EPA"],
+        "Off. EPA": float(total_epa),
+        **net,
+        "Turnovers": tos,
+        "Lost Poss.": _lost_possessions(td, tos),
+        "Penalties": penalties,
+        "Penalty Yds": penalty_yds,
+        "TOP": top,
+    }
+    return [stats[r] for r in TEAM_STAT_ROWS]
 
 
 def team_stats(revealed: pd.DataFrame, home: str, away: str) -> pd.DataFrame:
@@ -441,7 +583,8 @@ def team_stats(revealed: pd.DataFrame, home: str, away: str) -> pd.DataFrame:
 # Team stats that pile up over a game: against whole games they only say
 # something once this one is over, so until then they get no percentile.
 GAME_TOTAL_ROWS = {"Pass Yds", "Rush Yds", "Total Yds", "Pass Plays", "Rush Plays", "Plays",
-                   "Rush+Comp", "Drives", "Turnovers", "Lost Poss.", "TOP"}
+                   "Rush+Comp", "Drives", "Scoring Opps", "Turnovers", "Lost Poss.", "TOP",
+                   "Total EPA", "Off. EPA", "ST EPA", "Penalty EPA"}
 
 
 def game_over(revealed: pd.DataFrame) -> bool:
@@ -469,7 +612,7 @@ def stat_percentiles(df: pd.DataFrame, baselines: dict,
 # ---------- Percentile baselines ----------
 # Every column the baselines read, so the college season is mapped only once.
 BASELINE_COLS = [
-    "game_id", "posteam",
+    "game_id", "posteam", "defteam",
     "pass_attempt", "rush_attempt", "qb_kneel", "qb_spike", "epa",
     "passing_yards", "rushing_yards",
     "complete_pass", "air_yards",
@@ -486,6 +629,8 @@ BASELINE_COLS = [
     "cpoe", "xrush_yards",
     # the charting's: play ids to match FTN's rows, and the text's formation
     "play_id", "shotgun", "no_huddle",
+    # Havoc %'s forced fumbles and passes defensed
+    "forced_fumble_player_1_player_name", "pass_defense_1_player_name",
 ]
 
 
@@ -535,6 +680,7 @@ def stat_distributions(raw_all: pd.DataFrame) -> dict[str, np.ndarray]:
             "Rush Yds":     rush_yds,
             "Total Yds":    pass_yds + rush_yds,
             "Yds/Play":     yd["Yds/Play"],
+            "Yds/Dropback": _rate(pass_yds, pp),
             "Explosive %":  yd["Explosive %"],
             "CMP%":         _rate(cmp, pp),
             "CPOE":         cpoe,
@@ -545,13 +691,14 @@ def stat_distributions(raw_all: pd.DataFrame) -> dict[str, np.ndarray]:
             "EPA/play":     _rate(tot_epa,  int(epa_sc.sum())),
             "Pass SR":      _rate(pass_sr,  int(epa_pass.sum())),
             "Rush SR":      _rate(rush_sr,  int(epa_rush.sum())),
+            "SR":           _rate(pass_sr + rush_sr, int(epa_sc.sum())),
             "ED SR":        ed_sr,
             "1st Down %":   _rate(fd, tp),
             "3rd Down %":   _rate(tc, tc + tf),
             "RZ TD%":       _rate(rz_td, rz_plays),
-            "Drives":       yd["Drives"],
-            "Pts/Drive":    yd["Pts/Drive"],
-            "RZ Trip TD%":  yd["RZ Trip TD%"],
+            "Havoc %":      _havoc_rate(td, sc_mask),
+            **{k: v for k, v in yd.items() if k not in ("Yds/Play", "Explosive %")},
+            "Off. EPA":     tot_epa,
             "Turnovers":    tos,
             "Lost Poss.":   _lost_possessions(td, tos),
             "TOP":          top,
@@ -580,6 +727,20 @@ def stat_distributions(raw_all: pd.DataFrame) -> dict[str, np.ndarray]:
     per_game = per_game.join(pen_stats, how="left")
     per_game[["Penalties", "Penalty Yds"]] = per_game[["Penalties", "Penalty Yds"]].fillna(0)
 
+    # Special teams and penalty EPA are net (epa_parts): each play's EPA for
+    # the team with the ball, less that of the plays where it hadn't.
+    parts = epa_parts(raw_all)
+    net = raw_all.assign(_part=parts, _epa=raw_all["epa"].astype(float).fillna(0.0))[
+        parts.isin(NET_EPA_PARTS)]
+    as_pos = net.groupby(["game_id", "posteam", "_part"])["_epa"].sum().unstack()
+    as_def = net.groupby(["game_id", "defteam", "_part"])["_epa"].sum().unstack()
+    as_pos.index = as_pos.index.set_names(["game_id", "posteam"])
+    as_def.index = as_def.index.set_names(["game_id", "posteam"])
+    net_epa = as_pos.sub(as_def, fill_value=0.0).reindex(columns=list(NET_EPA_PARTS))
+    per_game = per_game.join(net_epa, how="left")
+    per_game[list(NET_EPA_PARTS)] = per_game[list(NET_EPA_PARTS)].fillna(0.0)
+    per_game["Total EPA"] = per_game[["Off. EPA", *NET_EPA_PARTS]].sum(axis=1)
+
     return {
         stat: np.sort(per_game[stat].dropna().values)
         for stat in per_game.columns
@@ -587,11 +748,12 @@ def stat_distributions(raw_all: pd.DataFrame) -> dict[str, np.ndarray]:
 
 
 # ---------- Line play ----------
-LINE_ROWS = ["Dropbacks", "Sack %", "QB Hit %", "Designed Runs", "Stuff %",
+LINE_ROWS = ["Dropbacks", "Sack %", "QB Hit %", "Designed Runs", "Stuff %", "Opportunity %",
              "Explosive Run %", "Power Runs", "Power Success %", "Snaps", "OL Penalty %"]
 LINE_COUNT_ROWS = {"Dropbacks", "Designed Runs", "Power Runs", "Snaps"}
 LINE_LOWER_IS_BETTER = {"Sack %", "QB Hit %", "Stuff %", "OL Penalty %"}
 STUFF_MAX_YDS = 0       # a designed run for no gain or a loss
+OPPORTUNITY_RUN_YDS = 4  # Opportunity %: designed runs of 4+ yards (Bill Connelly's opportunity rate)
 EXPLOSIVE_RUN_YDS = 10  # as explosive_plays()
 # Short yardage: designed runs on 3rd and 4th down with 1–2 yards to go
 # (sneaks, the tush push, a tight end or back pushing the pile), goal to go
@@ -671,7 +833,8 @@ def _line_stats(td: pd.DataFrame) -> dict[str, float]:
     """Line play numbers for offensive plays `td` (one offense's, or what one
     defense faced). Downs only, so two-point tries don't count. Dropbacks are pass attempts
     plus sacks (nflfastR's pass_attempt); QB hits include sacks; designed
-    runs leave out kneels and scrambles; power runs are the designed runs on
+    runs leave out kneels and scrambles (Opportunity % the ones gaining
+    `OPPORTUNITY_RUN_YDS`+); power runs are the designed runs on
     3rd/4th and 1–2 (`POWER_DOWNS`, `POWER_MAX_TOGO`), a success when it
     gains a first down or scores without a lost fumble; snaps are pass, run
     and no-play rows, and the penalty rate counts the offense's own holding,
@@ -697,6 +860,7 @@ def _line_stats(td: pd.DataFrame) -> dict[str, float]:
         "QB Hit %":        _rate(hits.sum(), n_drop),
         "Designed Runs":   n_run,
         "Stuff %":         _rate((run & (yds <= STUFF_MAX_YDS)).sum(), n_run),
+        "Opportunity %":   _rate((run & (yds >= OPPORTUNITY_RUN_YDS)).sum(), n_run),
         "Explosive Run %": _rate((run & (yds >= EXPLOSIVE_RUN_YDS)).sum(), n_run),
         "Power Runs":      n_power,
         "Power Success %": _rate((power & converted).sum(), n_power),
@@ -2127,14 +2291,18 @@ def team_chart_games(sums: pd.DataFrame, games: pd.DataFrame, team: str,
 # (teams play different numbers of games), and every cell is ranked against
 # the other teams (or qualified players) in the same selection.
 SEASON_PER_GAME = {"Plays", "Pass Plays", "Rush Plays", "Rush+Comp", "Pass Yds", "Rush Yds",
-                   "Total Yds", "Drives", "Turnovers", "Lost Poss.", "Penalties", "Penalty Yds", "TOP",
+                   "Total Yds", "Drives", "Scoring Opps", "Turnovers", "Lost Poss.", "Penalties",
+                   "Penalty Yds", "TOP", "Total EPA", "Off. EPA", "ST EPA", "Penalty EPA",
                    *LINE_COUNT_ROWS}
 # Volumes (and the charting's choices): neither good nor bad, so never colored.
 SEASON_VOLUME = {"Games", "Plays", "Pass Plays", "Rush Plays", "Drives", "Dropbacks", "Designed Runs", "Power Runs", "Snaps",
                  *CHART_STYLE}
 SEASON_COLS = ["Games", *TEAM_STAT_ROWS, *LINE_ROWS]
-# A defense's own penalties aren't "allowed"; they're in the offense table.
-SEASON_DEFENSE_SKIP = {"Penalties", "Penalty Yds"}
+# A defense's own penalties aren't "allowed"; they're in the offense table. Nor
+# are its team's special teams and penalty EPA (net, so the opponents' are
+# the team's the other way), and so neither is Total EPA: Off. EPA is what the
+# defense allowed.
+SEASON_DEFENSE_SKIP = {"Penalties", "Penalty Yds", "Total EPA", "ST EPA", "Penalty EPA"}
 
 
 def season_lower_is_better(side: str = "posteam") -> set:
@@ -2326,8 +2494,11 @@ ADJUST_MAX_PASSES = 100
 ADJUST_TOL = 1e-9
 # Volumes (time of possession among them: how long a team had the ball, like
 # its plays), a team's own penalties and the depth a passer chooses aren't
-# down to the opponent.
-SEASON_ADJUST_SKIP = SEASON_VOLUME | {"TOP", "Penalties", "Penalty Yds", "aDoT"}
+# down to the opponent, nor is where its drives start (the other team's punts
+# and kickoffs, not its defense). Special teams and penalty EPA aren't in the
+# defense table, so they stay as played too, and Total EPA is then the sum of
+# its adjusted and unadjusted parts (opponent_adjust()).
+SEASON_ADJUST_SKIP = SEASON_VOLUME | {"TOP", "Penalties", "Penalty Yds", "aDoT", "Avg Start"}
 # The team column whose defensive strength adjusts each player rate, and the
 # scale between them (player SR% is in percent, team SR a fraction).
 PLAYER_ADJUST = {"passing": {"SR%": ("Pass SR", 100.0), "EPA/play": ("Pass EPA/play", 1.0)},
@@ -2430,7 +2601,15 @@ def apply_strength(raw: pd.DataFrame, strength: pd.DataFrame, games: pd.DataFram
     out = raw.copy()
     adj = raw[cols].astype(float) - faced(strength[cols], games, raw.index)
     out[cols] = adj + (raw[cols].astype(float).mean() - adj.mean())
-    return out
+    return _total_epa_of_parts(out)
+
+
+def _total_epa_of_parts(df: pd.DataFrame) -> pd.DataFrame:
+    """An adjusted offense table with Total EPA made the sum of its parts
+    again: Off. EPA is adjusted, special teams and penalty EPA aren't."""
+    if {"Total EPA", *EPA_PARTS} <= set(df.columns):
+        df["Total EPA"] = df[list(EPA_PARTS)].sum(axis=1, min_count=1)
+    return df
 
 
 def opponent_adjust(off: pd.DataFrame, def_: pd.DataFrame, games: pd.DataFrame,
@@ -2469,6 +2648,7 @@ def opponent_adjust(off: pd.DataFrame, def_: pd.DataFrame, games: pd.DataFrame,
     d_adj += m_def - d_adj.mean()
     off_out, def_out = off.copy(), def_.copy()
     off_out[cols], def_out[cols] = o_adj, d_adj
+    off_out = _total_epa_of_parts(off_out)
     return (off_out, def_out, (o_adj - m_off).mul(w_off, axis=0),
             (d_adj - m_def).mul(w_def, axis=0))
 
@@ -2479,14 +2659,15 @@ def opponent_adjust(off: pd.DataFrame, def_: pd.DataFrame, games: pd.DataFrame,
 # 121%, -0.3 turnovers a game, more rushes and completions than plays, fewer
 # QB hits than sacks (hits include sacks). Adjusted tables keep the nearest
 # possible value.
-SEASON_RATES = {"CMP%", "Pass SR", "Rush SR", "ED SR", "1st Down %", "3rd Down %", "RZ TD%",
-                "Explosive %", "RZ Trip TD%",
+SEASON_RATES = {"CMP%", "Pass SR", "Rush SR", "SR", "ED SR", "1st Down %", "3rd Down %", "RZ TD%",
+                "Explosive %", "RZ Trip TD%", "Havoc %", "Avail Yds %",
                 *(set(LINE_ROWS) - LINE_COUNT_ROWS), *CHART_RATES}  # fractions, 0–1
 SEASON_PERCENTS = {"SR%", "Pass SR%", "Rush SR%"}     # players' and situations', 0–100
-# Per game (Pts/Drive per drive), never below 0. Rush+Comp also lies between the row's Rush Plays and
+# Per game (Pts/Drive, Plays/Drive and Pts/Opp per drive), never below 0. Rush+Comp also lies between the row's Rush Plays and
 # Plays, which stay as played; turnovers and lost possessions have no ceiling (a special-teams fumble
 # isn't on a play from scrimmage).
-SEASON_COUNTS = {"Rush+Comp", "Turnovers", "Lost Poss.", "Pts/Drive"}
+SEASON_COUNTS = {"Rush+Comp", "Turnovers", "Lost Poss.", "Pts/Drive", "Plays/Drive", "Scoring Opps",
+                 "Pts/Opp"}
 
 
 def possible_values(df: pd.DataFrame) -> pd.DataFrame:
@@ -2840,9 +3021,11 @@ def team_season_compare(current: pd.Series, earlier: dict[int, pd.Series | None]
 
 
 # Stats that sit near 0 or below it, where a relative change says little: a
-# comparison is colored by the difference instead, strongest at this much.
+# comparison is colored by the difference instead, strongest at this much
+# (Total EPA is a player's season total; a team's per game comes out muted).
 COMPARE_ABS_FULL = {"EPA/play": 0.15, "CPOE": 4.0, "RYOE/att": 0.5, "Total EPA": 30.0,
-                    "FG EPA": 5.0, "Punt EPA": 10.0}
+                    "FG EPA": 5.0, "Punt EPA": 10.0, "Off. EPA": 6.0, "ST EPA": 2.0,
+                    "Penalty EPA": 2.0}
 
 
 def compare_strength(stat: str, cur, prev) -> float:
@@ -4542,6 +4725,15 @@ def fmt_clock(secs: float | None) -> str:
 
 
 # ---------- Play labels ----------
+def start_label(v) -> str:
+    """Avg Start (yards from the offense's own goal line) as a spot: "Own
+    28", "50", "Opp 45"."""
+    if pd.isna(v):
+        return "—"
+    v = round(float(v))
+    return f"Own {v}" if v < 50 else ("50" if v == 50 else f"Opp {100 - v}")
+
+
 def field_pos_label(r) -> str:
     yl = r["yardline_100"]
     if pd.isna(yl):

@@ -22,7 +22,6 @@ import time
 
 import streamlit as st
 import pandas as pd
-import plotly.express as px
 
 import fresh  # reload modules a hot update left stale, before importing from them
 fresh.reload_stale()
@@ -46,13 +45,14 @@ from replay_core import (
     snap_fourth_situation, coach_lean_label, coach_probs, kick_options, coach_table, _zone, last_play,
     coach_picks, coach_pick_label,
     MIX_BOUNDS, MIX_PREDICTABILITY, MIX_PRIOR_PLAYS, MIX_EVEN_Z, MIX_OPEN_WP, MIX_DECIDED_WP, play_mix, play_mix_summary,
+    TEAM_STAT_GROUPS, SCORING_OPP_YDS, OPPORTUNITY_RUN_YDS,
 )
 from views import (draft_note, 
     MATCHUP_TINTS, build_plays_df, call_bar_html, drive_field_figure, hex_or_none, keep_screen_awake,
     mobile_css, momentum_figure, pass_tendency_figure, plays_table, run_tendency_figure, scoreboard_html, smap, style_drive_chart,
     stat_table, style_chart_table, style_defense_table, style_fourth_downs, style_fourth_summary, style_kick_log, style_kicking_table, style_line_table, style_matchup_table, style_player_table,
     style_play_mix, style_play_splits, style_scoring_timeline, style_series_table, style_sr_table, style_stat_table, ticker_html, time_bar_html,
-    timeout_pips,
+    timeout_pips, EPA_FLOW_VIEWS, epa_flow_figure, wp_area_figure,
 )
 
 st.set_page_config(page_title="Football Replay Boxscore", layout="wide", page_icon="🏈")
@@ -1605,10 +1605,31 @@ elif _area == "Flow":
     else:
         st.caption("No plays revealed yet.")
 
-    # ---------- Win probability chart ----------
+    # ---------- Total EPA ----------
     # x is each play's place on the play timeline, so overtime plots after
     # regulation (and untimed college OT gets room) instead of on top of Q4.
     _el_min = pd.Series(timeline.iloc[: len(revealed)].to_numpy() / 60.0, index=revealed.index)
+    st.subheader("Total EPA", anchor="total-epa")
+    if not revealed.empty:
+        _epa_view = st.segmented_control("Total EPA view", list(EPA_FLOW_VIEWS), default="Total",
+                                         required=True, key="_epa_view", persist_state="page",
+                                         label_visibility="collapsed")
+        st.plotly_chart(
+            _touch_safe(epa_flow_figure(revealed.assign(_el_min=_el_min), home, away, team_colors,
+                                        _names, max(elapsed_s / 60.0, 1.0),
+                                        EPA_FLOW_VIEWS[_epa_view or "Total"])),
+            width='stretch', config=_STATIC_CHART)
+        st.caption("Each team's EPA added so far · Offense: its passes and runs (a snap a penalty "
+                   "wiped out included), as EPA/play counts them · Special teams: kickoffs, punts, "
+                   "field goals and extra points, returns included · Penalties: the other accepted "
+                   "flags that wiped a play out (false starts, offside, a flag on a kick) · "
+                   "special teams and penalties are net: a play's EPA counts for the team it "
+                   "helped and against the other, so a return touchdown is the returners' · "
+                   "Total adds the three · Teams → Stats has the totals")
+    else:
+        st.caption("No plays revealed yet.")
+
+    # ---------- Momentum and win probability ----------
     if not hide_wp:
         st.subheader("Momentum", anchor="momentum")
         if not revealed.empty:
@@ -1625,28 +1646,23 @@ elif _area == "Flow":
             else:
                 st.caption("Not enough plays for momentum chart.")
 
-        st.subheader("Win probability")
+        st.subheader("Win probability", anchor="win-probability")
         if not revealed.empty:
-            wp_df = revealed[["home_wp", "away_wp"]].assign(elapsed=_el_min).dropna()
-            wp_long = wp_df.melt(id_vars="elapsed", value_vars=["home_wp", "away_wp"],
-                                 var_name="team", value_name="wp")
-            wp_long["team"] = wp_long["team"].map({"home_wp": home, "away_wp": away})
-            _color_map = {home: team_colors.get(home, "#1f77b4"),
-                          away: team_colors.get(away, "#ff7f0e")}
-            fig = px.line(wp_long, x="elapsed", y="wp", color="team",
-                          color_discrete_map=_color_map,
-                          labels={"elapsed": "Game minutes elapsed", "wp": "Win probability"})
-            fig.update_yaxes(range=[0, 1])
+            wp_df = (revealed[["home_wp", "qtr", "time"]].assign(elapsed=_el_min)
+                     .dropna(subset=["home_wp", "elapsed"]))
             # Lock x-axis to elapsed-so-far. Otherwise Plotly auto-fits to the data
             # and the right edge silently moves forward as you scrub — and if the
             # game went to OT, an axis ending at 75+ minutes is itself a spoiler.
             x_cap = max(elapsed_s / 60.0, 1.0)
-            fig.update_xaxes(range=[0, x_cap])
-            fig.add_hline(y=0.5, line_dash="dash", line_color="gray", opacity=0.5)
-            for _x in wp_crossings(revealed, _el_min):
-                fig.add_vline(x=_x, line_dash="dash", line_color="gray", opacity=0.5)
-            fig.update_layout(height=320, margin=dict(l=10, r=10, t=30, b=10), legend_title_text="")
-            st.plotly_chart(_touch_safe(fig), width='stretch', config=_STATIC_CHART)
+            if not wp_df.empty:
+                fig = wp_area_figure(wp_df, home, away, team_colors, x_cap,
+                                     wp_crossings(revealed, _el_min))
+                st.plotly_chart(_touch_safe(fig), width='stretch', config=_STATIC_CHART)
+                st.caption(f"{_names.get(home, home)}'s chance above the dashed 50% line, "
+                           f"{_names.get(away, away)}'s below; the area takes the color of the team "
+                           "that's ahead · dashed lines mark each lead change in win probability")
+            else:
+                st.caption("No win probability for these plays.")
 
 # ---------- Teams ----------
 # How each team is playing, a tab each: the team stats, by down and distance,
@@ -1656,14 +1672,34 @@ elif _area == "Teams":
     with _tt[0]:
         stat_df = team_stats(revealed, home, away)
         _baselines = leagues.stat_baselines(league, season)
-        stat_table(style_stat_table(stat_df, away, home, _baselines, final=game_over(revealed)))
+        _over = game_over(revealed)
+        # A table per group (Game on Paper's layout), two columns on a wide
+        # screen; on a phone they stack in this order.
+        _sc = st.columns(2)
+        for _col, _groups in zip(_sc, (["Overall", "Expected points"], ["Drives", "Box score"])):
+            with _col:
+                for _g in _groups:
+                    st.markdown(f"**{_g}**")
+                    stat_table(style_stat_table(stat_df.loc[TEAM_STAT_GROUPS[_g]], away, home,
+                                                _baselines, final=_over))
         st.caption(f"Colors show percentile vs {league.baseline_label} · green = top · red = bottom · "
-                   "yards, plays, turnovers and time of possession are colored once the game is over · "
+                   "yards, plays, drives, turnovers and time of possession are colored once the game is over · "
                    "EPA/play and SR count a pass or run a penalty wiped out (its EPA is the penalty's) · "
-                   "ED SR: success rate on 1st and 2nd down, passes and runs · "
+                   "ED SR: success rate on 1st and 2nd down, passes and runs · Yds/Dropback: net "
+                   "passing yards per pass or sack · Havoc %: snaps the defense disrupted (a tackle for "
+                   "loss or sack, an interception, a forced fumble, a pass defensed), lower is better · "
                    "CPOE: completion % over expected (nflfastR's model, points) · RYOE/att: rushing yards "
                    "over expected per designed run, vs the league's average run from the same down, "
                    "distance and field position")
+        st.caption("**Drives** with a down snapped · Avg Start: the first snap's yard line · "
+                   "Plays/Drive and Yds/Drive: passes and runs, net yards · Avail Yds %: the yards "
+                   "gained of those in front of the offense at the start (a touchdown drive gains them "
+                   f"all) · Scoring Opps: drives with a snap at or inside the opponent's {SCORING_OPP_YDS}, "
+                   "Pts/Opp the offense's points on them · **Expected points**: Total EPA = Off. EPA "
+                   "(its passes and runs) + ST EPA (kickoffs, punts, field goals, extra points) + "
+                   "Penalty EPA (other accepted flags that wiped a play out); special teams and "
+                   "penalties are net, what one team gains the other loses · EPA is green above 0, "
+                   "red below · Flow → Total EPA draws them over the game")
     with _tt[1]:
         st.caption(f"Colors show percentile vs {league.baseline_label} · green = top · red = bottom · "
                    "CPOE and RYOE as in Team stats")
@@ -1745,7 +1781,8 @@ elif _area == "Teams":
         line_df = line_play_stats(revealed, home, away, drop=_line_drop)
         stat_table(style_line_table(line_df, leagues.line_baselines(league, season)))
         st.caption(f"Dropbacks include sacks; QB hits include sacks. Designed runs leave out "
-                   f"kneels and scrambles: stuffed = no gain or a loss, explosive = {EXPLOSIVE_RUN_YDS}+ yards. "
+                   f"kneels and scrambles: stuffed = no gain or a loss, opportunity = {OPPORTUNITY_RUN_YDS}+ yards "
+                   f"(the line did its part), explosive = {EXPLOSIVE_RUN_YDS}+ yards. "
                    f"Power runs: designed runs on 3rd or 4th and 1–2 (sneaks, the tush push), "
                    f"a success when they earn a first down or score without a lost fumble; "
                    f"a game has only a few, so one run swings the rate. "

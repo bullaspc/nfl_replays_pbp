@@ -15,7 +15,8 @@ import streamlit as st
 from replay_core import (MIX_TOTAL, DRAFT_BADGES, draft_note as _draft_tags_note, CHART_LOWER_IS_BETTER, CHART_STYLE, chart_label, PLAYER_COMPARE_STYLE, compare_strength, EDGE_EVEN, GAME_TOTAL_ROWS, LINE_COUNT_ROWS, LINE_LOWER_IS_BETTER, LOWER_IS_BETTER, PLAY_CATS,
                          PLAY_SPLIT_GROUPS, NGS_FORMATS, NGS_RATE_COLS, PLAYER_MIN_PLAYS, PLAYER_RATE_COLS, PLAYER_VOLUME_COL, SEASON_PER_GAME, SEASON_VOLUME,
                          SR_METRICS, SR_SUBTOTALS, down_distance, edge_label,
-                         field_pos_label, fmt_top, percentile_of, period_label, play_type_label,
+                         field_pos_label, fmt_top, percentile_of, period_label, play_type_label, start_label,
+                         EPA_PARTS, cumulative_epa,
                          SCATTER_HIGHER_IS_BETTER, SCATTER_LOWER_IS_BETTER, success_emoji, yl_label)
 from scoreboard import TickerGame, TickerTeam
 
@@ -158,10 +159,14 @@ def style_play_splits(df: pd.DataFrame, baselines: dict | None = None):
 _OE_FORMATS = {"CPOE": "{:+.1f}", "RYOE/att": "{:+.2f}", "Pass CPOE": "{:+.1f}",
                "Rush RYOE": "{:+.2f}"}
 _EPA_ROWS        = {"Pass EPA/play", "Rush EPA/play", "EPA/play"}
-_RATE_ROWS       = {"CMP%", "Pass SR", "Rush SR", "ED SR", "1st Down %", "3rd Down %", "RZ TD%",
-                    "Explosive %", "RZ Trip TD%"}
+# EPA summed over the game (or per game in a season table), with its sign.
+_EPA_TOTAL_ROWS  = {"Total EPA", *EPA_PARTS}
+_RATE_ROWS       = {"CMP%", "Pass SR", "Rush SR", "SR", "ED SR", "1st Down %", "3rd Down %", "RZ TD%",
+                    "Explosive %", "RZ Trip TD%", "Havoc %", "Avail Yds %"}
 _PCT_FORMAT_ROWS = _RATE_ROWS
 _EPA_FORMAT_ROWS = _EPA_ROWS
+_ONE_DECIMAL_ROWS = {"aDoT", "Yds/Play", "Yds/Dropback", "Plays/Drive", "Yds/Drive"}
+_TWO_DECIMAL_ROWS = {"Pts/Drive", "Pts/Opp"}
 
 
 def style_stat_table(df: pd.DataFrame, away: str, home: str,
@@ -187,26 +192,32 @@ def style_stat_table(df: pd.DataFrame, away: str, home: str,
         if row == "TOP":
             styled = styled.format(fmt_top, subset=pd.IndexSlice[row, :])
             continue
+        if row == "Avg Start":
+            styled = styled.format(start_label, subset=pd.IndexSlice[row, :])
+            continue
         if row in _PCT_FORMAT_ROWS:
             fmt_str = "{:.1%}"
         elif row in _EPA_FORMAT_ROWS:
             fmt_str = "{:+.2f}"
+        elif row in _EPA_TOTAL_ROWS:
+            fmt_str = "{:+.1f}"
         elif row in _OE_FORMATS:
             fmt_str = _OE_FORMATS[row]
-        elif row in ("aDoT", "Yds/Play"):
+        elif row in _ONE_DECIMAL_ROWS:
             fmt_str = "{:.1f}"
-        elif row == "Pts/Drive":
+        elif row in _TWO_DECIMAL_ROWS:
             fmt_str = "{:.2f}"
         else:
             fmt_str = "{:.0f}"
         styled = styled.format(fmt_str, subset=pd.IndexSlice[row, :], na_rep="—")
 
-    for row in _EPA_ROWS:
+    # EPA is colored by its sign: above or below the average play.
+    for row in _EPA_ROWS | _EPA_TOTAL_ROWS:
         if row in df.index:
             styled = smap(styled, _color_epa, subset=pd.IndexSlice[row, :])
 
     for row in df.index:
-        if row in _EPA_ROWS or (row in GAME_TOTAL_ROWS and not final):
+        if row in _EPA_ROWS or row in _EPA_TOTAL_ROWS or (row in GAME_TOTAL_ROWS and not final):
             continue
         arr   = baselines.get(row, np.array([]))
         lower = row in LOWER_IS_BETTER
@@ -556,15 +567,19 @@ def _season_format(col: str):
     """A formatter for one season table column, as `style_season_table`'s."""
     if col == "TOP":
         return fmt_top
+    if col == "Avg Start":
+        return start_label
     if col in _RATE_ROWS or (col.endswith("%") and col not in LINE_COUNT_ROWS):
         f = "{:.1%}"
     elif col in _EPA_ROWS or col.endswith("EPA/play"):  # the charting's PA / Blitz EPA/play too
         f = "{:+.2f}"
+    elif col in _EPA_TOTAL_ROWS:
+        f = "{:+.1f}"
     elif col in _OE_FORMATS:
         f = _OE_FORMATS[col]
-    elif col in ("aDoT", "Rushers", "Yds/Play") or col in SEASON_PER_GAME:
+    elif col in _ONE_DECIMAL_ROWS or col == "Rushers" or col in SEASON_PER_GAME:
         f = "{:.1f}"
-    elif col == "Pts/Drive":
+    elif col in _TWO_DECIMAL_ROWS:
         f = "{:.2f}"
     else:
         f = "{:.0f}"
@@ -595,6 +610,8 @@ def _team_delta_format(stat: str, mode: str):
         return lambda v: _signed(lambda x: f"{x:.1f}%", v)
     if stat in _RATE_ROWS or (stat.endswith("%") and stat not in LINE_COUNT_ROWS):
         return lambda v: _signed(lambda x: f"{x * 100:.1f} pp", v)
+    if stat == "Avg Start":  # yards further up (or back down) the field
+        return lambda v: _signed(lambda x: f"{x:.1f} yds", v)
     return lambda v: _signed(_season_format(stat), v)
 
 
@@ -1221,6 +1238,140 @@ def momentum_figure(plays: pd.DataFrame, home: str, away: str, colors: dict[str,
     fig.update_xaxes(showticklabels=True, row=1, col=1)
     fig.update_layout(height=480, margin=dict(l=30, r=20, t=30, b=30), bargap=0,
                       hovermode="closest")
+    return fig
+
+
+def _hex_rgb(h: str) -> tuple[int, int, int]:
+    return tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
+
+
+def _rgba(h: str, alpha: float) -> str:
+    r, g, b = _hex_rgb(h)
+    return f"rgba({r}, {g}, {b}, {alpha})"
+
+
+def team_pair_colors(away: str, home: str, colors: dict[str, str]) -> tuple[str, str]:
+    """(away, home) colors for a chart with both teams on it: their own,
+    unless one is missing, the two are hard to tell apart (two navies) or
+    one nearly disappears into the page background (black on the dark
+    theme, white on the light one); then the charts' orange and blue
+    (`MATCHUP_TINTS`)."""
+    a, h = hex_or_none(colors.get(away)), hex_or_none(colors.get(home))
+    if a is None or h is None or len(a) != 7 or len(h) != 7:
+        return MATCHUP_TINTS
+    try:
+        bg = hex_or_none(_page_bg())
+    except Exception:  # outside a Streamlit run
+        bg = None
+    dist = lambda x, y: float(np.linalg.norm(np.subtract(_hex_rgb(x), _hex_rgb(y))))
+    if dist(a, h) < 100 or (bg and len(bg) == 7 and min(dist(a, bg), dist(h, bg)) < 70):
+        return MATCHUP_TINTS
+    return a, h
+
+
+def _quarter_axis(fig: go.Figure, x_cap: float) -> None:
+    """The time axis up to `x_cap` minutes, ticked and lined at the quarter
+    (and overtime period) ends already reached: End Q1, Half, …"""
+    ends = [15.0 * k for k in range(1, int(x_cap // 15) + 1) if 15.0 * k < x_cap]
+    for x in ends:
+        fig.add_vline(x=x, line_color="gray", line_width=1, opacity=0.6)
+    fig.update_xaxes(range=[0, x_cap], tickvals=ends, tickfont_size=10,
+                     ticktext=["Half" if x == 30 else f"End {period_label(int(x // 15))}" for x in ends])
+
+
+# The Total EPA chart's choices: which running total it draws.
+EPA_FLOW_VIEWS = {"Total": "Total EPA", "Offense": "Off. EPA", "Special teams": "ST EPA",
+                  "Penalties": "Penalty EPA"}
+_ST_KINDS = {"kickoff": "Kickoff to", "punt": "Punt by", "field_goal": "Field goal by",
+             "extra_point": "Extra point by"}
+
+
+def epa_flow_figure(plays: pd.DataFrame, home: str, away: str, colors: dict[str, str],
+                    names: dict[str, str], x_cap: float, part: str = "Total EPA") -> go.Figure:
+    """Each team's running total of EPA (`replay_core.cumulative_epa`) as a
+    step line over game time, one per team: Total EPA, or one of its parts
+    (`EPA_FLOW_VIEWS`). `plays` are the revealed rows with `_el_min`; each
+    line runs on to `x_cap` (the cursor) and no further. The legend carries
+    each team's total so far."""
+    ce = cumulative_epa(plays, [away, home])
+    fig = go.Figure()
+    label = {v: k for k, v in EPA_FLOW_VIEWS.items()}.get(part, part)
+    for team, color in zip((away, home), team_pair_colors(away, home, colors)):
+        d = ce[ce["team"] == team]
+        if part != "Total EPA":
+            d = d[d["part"] == part]
+        rows = plays.loc[d.index]
+        texts = []
+        for (_, r), e, p, cum in zip(rows.iterrows(), d["epa"], d["part"], d[part]):
+            when = (f"{period_label(r['qtr'])} {r['time'] if pd.notna(r['time']) else ''}".strip()
+                    if pd.notna(r["qtr"]) else "")
+            if p == "Off. EPA":
+                kind = "Pass" if r["pass_attempt"] == 1 else "Run"
+            elif p == "ST EPA":
+                kind = f"{_ST_KINDS.get(r['play_type'], 'Kick')} {r['posteam']}"
+            else:
+                kind = f"Penalty, {r['posteam']} ball"
+            texts.append(f"{when} · {kind}<br>Play {e:+.2f} · {label} {cum:+.1f}")
+        last = float(d[part].iloc[-1]) if len(d) else 0.0
+        xs = [0.0, *rows["_el_min"].astype(float), x_cap]
+        ys = [0.0, *d[part].astype(float), last]
+        texts = ["Kickoff", *texts, f"Now · {label} {last:+.1f}"]
+        fig.add_trace(go.Scatter(
+            x=xs, y=ys, mode="lines+markers", line=dict(color=color, width=2.5, shape="hv"),
+            marker=dict(size=4, color=color), name=f"{names.get(team, team)} {last:+.1f}",
+            text=texts, hovertemplate="%{text}<extra>" + team + "</extra>",
+        ))
+    fig.add_hline(y=0, line_dash="dash", line_color="gray", opacity=0.5)
+    _quarter_axis(fig, x_cap)
+    fig.update_yaxes(title_text=label, zeroline=False)
+    fig.update_layout(height=340, margin=dict(l=10, r=10, t=30, b=10), hovermode="closest",
+                      legend=dict(orientation="h", yanchor="bottom", y=1.0, x=0, title_text=""))
+    return fig
+
+
+def wp_area_figure(wp: pd.DataFrame, home: str, away: str, colors: dict[str, str],
+                   x_cap: float, crossings: list[float] = ()) -> go.Figure:
+    """Win probability as an area: the home team's chance as a line, the
+    area between it and 50% filled in the color of the team that's ahead
+    (home above, away below). `wp` has `elapsed` (minutes on the play
+    timeline), `home_wp` and, for the hover, `qtr` and `time`. `crossings`
+    (`replay_core.wp_crossings`) get a dashed line each."""
+    a_c, h_c = team_pair_colors(away, home, colors)
+    x = wp["elapsed"].to_numpy(dtype=float)
+    y = wp["home_wp"].to_numpy(dtype=float)
+    # The fill is split at 50%: where the line crosses it between two plays,
+    # the crossing point is added so neither color spills past it.
+    fx, fy = [], []
+    for i in range(len(x)):
+        if i and (y[i - 1] - 0.5) * (y[i] - 0.5) < 0:
+            fx.append(x[i - 1] + (x[i] - x[i - 1]) * (0.5 - y[i - 1]) / (y[i] - y[i - 1]))
+            fy.append(0.5)
+        fx.append(x[i]); fy.append(y[i])
+    fy = np.asarray(fy)
+    fig = go.Figure()
+    for side, color in ((np.maximum(fy, 0.5), h_c), (np.minimum(fy, 0.5), a_c)):
+        fig.add_trace(go.Scatter(x=fx, y=[0.5] * len(fx), mode="lines", line=dict(width=0),
+                                 hoverinfo="skip", showlegend=False))
+        fig.add_trace(go.Scatter(x=fx, y=side, mode="lines", line=dict(width=0), fill="tonexty",
+                                 fillcolor=_rgba(color, 0.45), hoverinfo="skip", showlegend=False))
+    when = [f"{period_label(q)} {t if pd.notna(t) else ''}".strip() if pd.notna(q) else ""
+            for q, t in zip(wp["qtr"], wp["time"])]
+    fig.add_trace(go.Scatter(
+        x=x, y=y, mode="lines", line=dict(color="#8c8c8c", width=2), showlegend=False,
+        text=[f"{w}<br>{home} {p:.0%} · {away} {1 - p:.0%}" for w, p in zip(when, y)],
+        hovertemplate="%{text}<extra></extra>",
+    ))
+    fig.add_hline(y=0.5, line_dash="dash", line_color="gray", opacity=0.5)
+    for cx in crossings:
+        fig.add_vline(x=cx, line_dash="dash", line_color="gray", opacity=0.5)
+    _quarter_axis(fig, x_cap)
+    # The y-axis reads as each team's chance: 100% at its own edge.
+    fig.update_yaxes(range=[0, 1], tickvals=[0, 0.25, 0.5, 0.75, 1],
+                     ticktext=["100%", "75%", "50%", "75%", "100%"])
+    for team, color, yy, anchor in ((home, h_c, 0.97, "top"), (away, a_c, 0.03, "bottom")):
+        fig.add_annotation(x=0, y=yy, xref="paper", text=f"<b>{escape(team)}</b>", showarrow=False,
+                           xanchor="left", yanchor=anchor, font=dict(color=color, size=13))
+    fig.update_layout(height=320, margin=dict(l=10, r=10, t=20, b=10), hovermode="closest")
     return fig
 
 

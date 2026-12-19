@@ -20,13 +20,13 @@ fresh.reload_stale()
 import leagues
 import spoilers
 from rosters import load_roster, roster_groups, roster_table
-from replay_core import (FRANCHISE_MOVES, SEASON_ADJUST_SKIP, MIX_DECIDED_WP, MIX_OPEN_WP,
+from replay_core import (FRANCHISE_MOVES, SEASON_ADJUST_SKIP, SEASON_VOLUME, MIX_DECIDED_WP, MIX_OPEN_WP,
     MIX_PREDICTABILITY, MIX_BOUNDS, MIX_EVEN_Z, season_play_mix,
     ADJUST_MAX_PASSES, CHART_ROWS, CLASS_COL, COMPARE_ABS_FULL, COMPARE_FULL_PCT, COMPARE_MODES, PLAYER_LOWER_IS_BETTER, EXPLOSIVE_RUN_YDS, HEAVY_BOX, LINE_ROWS, NGS_CHART_COLS, NGS_COLS, NGS_GLOSSARY,
     NGS_RATE_COLS, PLAYER_GLOSSARY, SCATTER_HIGHER_IS_BETTER, SCATTER_LOWER_IS_BETTER,
     PLAYER_MIN_PLAYS, PLAYER_VOLUME_COL, FG_BANDS, KICK_GLOSSARY, KICK_MIN_PER_GAME, KICK_RATE_COLS,
     KICK_VOLUME_COL, PUNT_GLOSSARY, PUNT_TOUCHBACK_YDS,
-    OT_QTR, SEASON_MIN_PLAYS, SHRINK_GAMES, SR_SITUATIONS, STUFF_MAX_YDS, TENDENCY_DOWNS, VENUES, NO_FILTER, PlayFilter, WEATHER, weather_games, FREEZING_F, HOT_F, WINDY_MPH,
+    OT_QTR, SEASON_MIN_PLAYS, SHRINK_GAMES, SR_SITUATIONS, STUFF_MAX_YDS, OPPORTUNITY_RUN_YDS, SCORING_OPP_YDS, TENDENCY_DOWNS, VENUES, NO_FILTER, PlayFilter, WEATHER, weather_games, FREEZING_F, HOT_F, WINDY_MPH,
     availability_summary, by_roles, has_air_yards, injury_report, snap_roles, team_snaps, venue_plays, weekly_snaps,
     pass_tendencies, run_tendencies, season_lower_is_better, season_player_distributions,
     season_qualified, season_rank_label, season_ranks, situational_distributions_from,
@@ -53,11 +53,19 @@ QUARTERS = {1: "Q1", 2: "Q2", 3: "Q3", 4: "Q4", OT_QTR: "OT"}
 
 # The team table's column groups (replay_core.SEASON_COLS is "All").
 TEAM_VIEWS = {
-    "Efficiency": ["Games", "EPA/play", "Pass EPA/play", "Rush EPA/play", "Pass SR", "Rush SR",
-                   "ED SR", "CMP%", "CPOE", "aDoT", "RYOE/att", "Yds/Play", "Explosive %", "1st Down %", "3rd Down %",
-                   "RZ TD%", "Pts/Drive", "RZ Trip TD%", "Turnovers", "Lost Poss."],
+    "Efficiency": ["Games", "EPA/play", "Pass EPA/play", "Rush EPA/play", "SR", "Pass SR", "Rush SR",
+                   "ED SR", "CMP%", "CPOE", "aDoT", "RYOE/att", "Yds/Play", "Yds/Dropback", "Explosive %",
+                   "1st Down %", "3rd Down %", "RZ TD%", "Havoc %", "Pts/Drive", "RZ Trip TD%", "Turnovers",
+                   "Lost Poss."],
+    # Game on Paper's Drives and Expected points groups (a defense has Off. EPA
+    # only: special teams and penalties are its team's, not "allowed")
+    "Drives": ["Games", "Drives", "Avg Start", "Plays/Drive", "Yds/Drive", "Avail Yds %", "Pts/Drive",
+               "Scoring Opps", "Pts/Opp", "RZ Trip TD%"],
+    "EPA": ["Games", "Total EPA", "Off. EPA", "ST EPA", "Penalty EPA", "EPA/play", "Pass EPA/play",
+            "Rush EPA/play", "SR"],
     "Volume": ["Games", "Plays", "Pass Plays", "Rush Plays", "Rush+Comp", "Pass Yds", "Rush Yds",
-               "Total Yds", "Drives", "Turnovers", "Lost Poss.", "Penalties", "Penalty Yds", "TOP"],
+               "Total Yds", "Drives", "Scoring Opps", "Turnovers", "Lost Poss.", "Penalties", "Penalty Yds",
+               "TOP"],
     "Line play": ["Games", *LINE_ROWS],
     "Charting": ["Games", *CHART_ROWS],  # FTN's, NFL 2022 on
     "All": None,
@@ -485,7 +493,10 @@ with tab_teams:
         ranks = season_ranks(full, lower)
         cols = [c for c in (TEAM_VIEWS[view] or full.columns) if c in full.columns]
         sortable = [c for c in cols if c != "Games"]
-        default_sort = "EPA/play" if "EPA/play" in sortable else sortable[0]
+        # EPA/play where the view has it (Pts/Drive in the Drives view), else its
+        # first stat with a best and worst, never a count.
+        rated = [c for c in sortable if c not in SEASON_VOLUME] or sortable
+        default_sort = next((c for c in ("EPA/play", "Pts/Drive") if c in sortable), rated[0])
         sort_by = c3.selectbox("Sort by", sortable, index=sortable.index(default_sort),
                                key=f"_ss_sort_{view}")
         # Best first: by rank, so "lower is better" stats sort the right way.
@@ -1229,13 +1240,28 @@ games are used; the sidebar picks the regular-season weeks and/or the postseason
 of successes. EPA/play and SR also count a pass or run a penalty wiped out ("No Play"), whose EPA is
 the penalty's, for the offense and the players named on it; play counts, yards and other rates
 count real plays only. 1st Down % is first downs per play, 3rd Down % third-down conversions per attempt,
-ED SR is the success rate on 1st and 2nd down, passes and runs together. RZ TD% touchdowns per play snapped at or inside the opponent's 20, RZ Trip TD% the share of drives reaching the 20 that end in a touchdown. Yds/Play is yards per pass or run (sacks included), Explosive % the share of passes of 20+ yards and runs of 10+. Pts/Drive is the offense's own points (touchdowns, field goals, tries) per drive with a down snapped. Turnovers are interceptions plus lost
+ED SR is the success rate on 1st and 2nd down, passes and runs together. RZ TD% touchdowns per play snapped at or inside the opponent's 20, RZ Trip TD% the share of drives reaching the 20 that end in a touchdown. Yds/Play is yards per pass or run (sacks included), Yds/Dropback net passing yards per pass or sack, Explosive % the share of passes of 20+ yards and runs of 10+. Havoc % is the share of snaps (no kneels or spikes) the defense disrupted: a tackle for loss (a sack, or a pass or run that lost yards), an interception, a forced or lost fumble, or a pass defensed; fewer is better for an offense, more for a defense. Pts/Drive is the offense's own points (touchdowns, field goals, tries) per drive with a down snapped. Turnovers are interceptions plus lost
 fumbles; Lost Poss. adds turnovers on downs and missed or blocked field goals. Time of possession is read from the game clock within each drive. Line play counts downs
 only: dropbacks (no spikes), Sack % and QB Hit % (hits include sacks) per dropback, designed runs
 (no kneels or scrambles), Stuff % (≤ {STUFF_MAX_YDS} yds) and Explosive Run % (≥ {EXPLOSIVE_RUN_YDS} yds)
-per designed run, Power Success % per power run (a designed run on 3rd or 4th and 1–2, the sneaks and
+per designed run, Opportunity % (≥ {OPPORTUNITY_RUN_YDS} yds: the line did its part) too, Power Success % per power run (a designed run on 3rd or 4th and 1–2, the sneaks and
 the tush push: the share earning a first down or a touchdown without a lost fumble), and OL Penalty % (the offense's holding, false start and ineligible-downfield
 flags) per snap.
+
+**Drives** (Game on Paper's). Drives with a down snapped. Avg Start is the first snap's yard line ("Own 28"),
+Plays/Drive and Yds/Drive count passes and runs (net yards), Avail Yds % is the yards gained of those in
+front of the offense at the start (a touchdown drive gains them all), Scoring Opps the drives with a snap
+at or inside the opponent's {SCORING_OPP_YDS} (per game) and Pts/Opp the offense's points on them. Where
+drives start is down to the other team's punts and kickoffs, not its defense, so Avg Start isn't
+opponent-adjusted.
+
+**Expected points.** Total EPA (per game) = Off. EPA (the passes and runs EPA/play counts) + ST EPA
+(kickoffs, punts, field goal tries and extra points, returns included) + Penalty EPA (the other accepted
+penalties that wiped a play out: false starts, offside, a flag on a kick that's retried). Every play's EPA
+is in one part at most, so the parts add up. Special teams and penalty EPA are net: a play's EPA counts for
+the team it helped and against the other, so a return touchdown is the returners' and a false start the
+defense's. They're the team's own, so the defense table has Off. EPA (what it allowed) only; they aren't
+opponent-adjusted, and adjusted Total EPA is adjusted Off. EPA plus the two.
 
 **Over expected.** CPOE is completion % over expected, in percentage points: nflfastR's completion
 probability model per pass{" (the college data has none, so it's blank)" if _college else ""}. RYOE/att

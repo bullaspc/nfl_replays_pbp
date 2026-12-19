@@ -25,7 +25,7 @@ import anthropic
 import pandas as pd
 
 from replay_core import (LINE_COUNT_ROWS, TENDENCY_DOWNS, edge_label, has_air_yards, nullified_snaps,
-                          pass_tendencies, period_label, run_tendencies)
+                          pass_tendencies, period_label, run_tendencies, start_label)
 
 # ---------- Providers ----------
 # name → (label, default model, default base URL, key settings, key sent as Bearer).
@@ -203,9 +203,10 @@ def game_status(revealed: pd.DataFrame) -> tuple[str, bool]:
     return f"{period_label(q)}{clock}", False
 
 
-_PCT_STATS = {"CMP%", "Pass SR", "Rush SR", "ED SR", "1st Down %", "3rd Down %", "RZ TD%",
-              "Explosive %", "RZ Trip TD%"}
+_PCT_STATS = {"CMP%", "Pass SR", "Rush SR", "SR", "ED SR", "1st Down %", "3rd Down %", "RZ TD%",
+              "Explosive %", "RZ Trip TD%", "Havoc %", "Avail Yds %"}
 _EPA_STATS = {"Pass EPA/play", "Rush EPA/play", "EPA/play"}
+_EPA_TOTALS = {"Total EPA", "Off. EPA", "ST EPA", "Penalty EPA"}
 
 
 def _fmt_stat(stat: str, v) -> str:
@@ -215,9 +216,13 @@ def _fmt_stat(stat: str, v) -> str:
         return f"{v:.0%}"
     if stat in _EPA_STATS:
         return f"{v:+.2f}"
-    if stat in ("aDoT", "Yds/Play"):
+    if stat in _EPA_TOTALS:
+        return f"{v:+.1f}"
+    if stat == "Avg Start":
+        return start_label(v)
+    if stat in ("aDoT", "Yds/Play", "Yds/Dropback", "Plays/Drive", "Yds/Drive"):
         return f"{v:.1f}"
-    if stat == "Pts/Drive":
+    if stat in ("Pts/Drive", "Pts/Opp"):
         return f"{v:.2f}"
     if stat == "CPOE":
         return f"{v:+.1f}"
@@ -363,7 +368,7 @@ def snapshot(ctx: GameContext) -> str:
                if not final and not wp.empty else "")
     line = "" if ctx.line_play is None or ctx.line_play.empty else f"""
 
-Line play: each offense's line, so a team's column is also what the other team's defensive front did against it. Dropbacks include sacks and QB hits include sacks; designed runs leave out kneels and scrambles, stuffed = no gain or a loss, explosive = 10+ yards; power runs are designed runs on 3rd or 4th down with 1–2 yards to go (QB sneaks, the tush push, short-yardage runs), and Power Success % is the share that gained a first down or scored without a lost fumble (a game has few, so treat it as a handful of plays, not a rate); OL penalties are holding, false starts and ineligible man downfield on the offense, per snap. "pct" is against the same baseline, 100 = best for the offensive line (for Sack %, QB Hit %, Stuff % and OL Penalty %, lower is better).
+Line play: each offense's line, so a team's column is also what the other team's defensive front did against it. Dropbacks include sacks and QB hits include sacks; designed runs leave out kneels and scrambles, stuffed = no gain or a loss, opportunity = 4+ yards, explosive = 10+ yards; power runs are designed runs on 3rd or 4th down with 1–2 yards to go (QB sneaks, the tush push, short-yardage runs), and Power Success % is the share that gained a first down or scored without a lost fumble (a game has few, so treat it as a handful of plays, not a rate); OL penalties are holding, false starts and ineligible man downfield on the offense, per snap. "pct" is against the same baseline, 100 = best for the offensive line (for Sack %, QB Hit %, Stuff % and OL Penalty %, lower is better).
 {_csv(line_table(ctx))}"""
     tend = tendency_table(ctx)
     tend = "" if tend.empty or not tend.filter(like=" plays").to_numpy().any() else f"""
@@ -383,7 +388,7 @@ Score by quarter:
 Scoring plays:
 {_csv(ctx.scoring)}
 
-Offense: the dashboard's Team stats. "pct" is the percentile against {_LEAGUE[ctx.league]['baseline']} (100 = best; for Turnovers, Lost Poss. and Penalties, fewer is better; Lost Poss. is turnovers plus turnovers on downs and missed or blocked field goals). Yards, plays, Rush+Comp, turnovers, Lost Poss. and TOP are totals so far and get a pct only once the game is over: whole games would make a partial total look low.
+Offense: the dashboard's Team stats. "pct" is the percentile against {_LEAGUE[ctx.league]['baseline']} (100 = best; for Turnovers, Lost Poss., Penalties and Havoc %, fewer is better; Lost Poss. is turnovers plus turnovers on downs and missed or blocked field goals). Yards, plays, Rush+Comp, drives, Scoring Opps, turnovers, Lost Poss., TOP and the EPA totals are totals so far and get a pct only once the game is over: whole games would make a partial total look low. SR is the success rate of passes and runs together; Yds/Dropback net passing yards per pass or sack; Havoc % the share of the offense's snaps the defense disrupted (a tackle for loss or sack, an interception, a forced fumble, a pass defensed). Drives count drives with a down snapped: Avg Start is where the first snap was ("Own 28"), Plays/Drive and Yds/Drive count passes and runs, Avail Yds % the share of the yards in front of the offense at the start it gained, Scoring Opps the drives with a snap at or inside the opponent's 40 and Pts/Opp its points on them. Total EPA = Off. EPA (its passes and runs) + ST EPA (kickoffs, punts, field goals and extra points, returns included) + Penalty EPA (other accepted flags that wiped a play out); special teams and penalty EPA are net between the two teams, so one team's is the other's with the sign flipped.
 {_csv(offense_table(ctx))}
 
 Defense: what each defense allowed, and its own pressure, stops and takeaways.
