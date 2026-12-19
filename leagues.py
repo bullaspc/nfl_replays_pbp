@@ -37,6 +37,7 @@ import streamlit as st
 from nflreadpy.config import update_config
 
 import cfb_feed
+import cfb_models
 import game_summary
 import live_feed
 import nflfastr_models
@@ -169,6 +170,17 @@ class League:
         """`core.fourth_down_wp()` on `core.fourth_situations()` rows: the
         offense's win probability after going, kicking and punting; None if
         the league has no model."""
+        return None
+
+    def fourth_notes(self) -> dict[str, str]:
+        """Caption phrases for fourth_down_wp(): `wp` (the WP model), `downs`
+        (the plays behind the conversion rates), `fg` (the make rate), `miss`
+        (where a missed field goal leaves the ball)."""
+        return {}
+
+    def coach_model(self) -> dict | None:
+        """The 4th-down coach profiles (`coach_model()`, NFL), or None: a
+        league without them gets `fourth_choice_model()` for its usual calls."""
         return None
 
     def season_pbp(self, season: int, stamp: str) -> pd.DataFrame:
@@ -336,6 +348,31 @@ def fourth_choice_model(league_key: str) -> dict | None:
         return json.loads(FOURTH_CHOICE.read_text()).get(league_key)
     except (OSError, ValueError):
         return None
+
+
+CFB_FOURTH_TABLE = Path(__file__).parent / "models" / "fourth_down_cfb.csv"
+CFB_FOURTH_SEASONS = (2023, 2025)  # tools/build_cfb_fourth_down_table.py's seasons
+
+
+@st.cache_resource
+def cfb_fourth_down_table() -> pd.DataFrame | None:
+    """College's 3rd/4th-down conversion rates, punt spots, kickoff start
+    ("kick") and a try's points ("xp") (tools/build_cfb_fourth_down_table.py),
+    or None: the college 4th-down decisions are then left out."""
+    try:
+        return pd.read_csv(CFB_FOURTH_TABLE)
+    except OSError:
+        return None
+
+
+@st.cache_resource
+def load_cfb_models():
+    """sportsdataverse's college EP/WP boosters (cfb_models), or the error
+    that stopped them."""
+    try:
+        return cfb_models.load_models(), None
+    except Exception as e:  # no network to PyPI, a changed file, ...
+        return None, str(e)
 
 
 CFB_FG_TABLE = Path(__file__).parent / "models" / "fg_prob_cfb.json"
@@ -1035,6 +1072,15 @@ class NFLLeague(League):
     def fg_note(self) -> str:
         return "nflfastR's make rate by spot, kicking era and roof"
 
+    def fourth_notes(self) -> dict[str, str]:
+        return {"wp": "nflfastR's WP model", "downs": "3rd and 4th downs, NFL 2019–2025",
+                "fg": "nflfastR's make rate", "miss": "a miss giving the ball at the spot of the kick",
+                "check": "Checked by tools/validate_fourth_downs.py: in 2025 the chosen option's WP was "
+                         "within 0.3 points of nflverse's after the play, on average, for every choice."}
+
+    def coach_model(self) -> dict | None:
+        return coach_model()
+
     def fourth_down_wp(self, sits: pd.DataFrame) -> pd.DataFrame | None:
         models, fg_table, _ = load_nflfastr_models()
         table = fourth_down_table()
@@ -1344,6 +1390,33 @@ class CollegeLeague(League):
         model = cfb_fg_model()
         first, last = model["seasons"] if model else ("", "")
         return f"How often FBS field goals from this spot were good ({first}–{last})"
+
+    def fourth_down_wp(self, sits: pd.DataFrame) -> pd.DataFrame | None:
+        # The published games' own win probability model (cfb_models), with
+        # college's conversion rates, punt spots, kickoff start and try, the
+        # FBS make rate, and a miss given back at the line of scrimmage.
+        models, _ = load_cfb_models()
+        table, curve = cfb_fourth_down_table(), self.fg_curve(0, None)
+        if models is None or table is None or curve is None:
+            return None
+        extra = table[table["kind"].isin(["kick", "xp"])].set_index("kind")
+        kick, xp = float(extra.at["kick", "opp_yl"]), float(extra.at["xp", "rate"])
+        return core.fourth_down_wp(
+            sits, table[~table["kind"].isin(["kick", "xp"])],
+            wp=lambda states: cfb_models.wp_for_states(states, models),
+            fg_prob=lambda s: curve[np.clip(np.rint(s["yardline_100"].to_numpy(float)), 1, 99).astype(int) - 1],
+            kickoff_yl=lambda s: np.full(len(s), kick), xp_prob=xp, kick_back=0)
+
+    def fourth_notes(self) -> dict[str, str]:
+        first, last = CFB_FOURTH_SEASONS
+        model = cfb_fg_model()
+        fg = f"FBS field goals' make rate ({model['seasons'][0]}–{model['seasons'][1]})" if model else "FBS make rate"
+        return {"wp": "the college WP model behind the published games' win probability",
+                "downs": f"3rd and 4th downs, college {first}–{last}", "fg": fg,
+                "miss": "a miss giving the ball back at the line of scrimmage",
+                "check": "Checked by tools/validate_fourth_downs.py CFB: in 2025 the chosen option's WP was "
+                         "within 0.5 points of the published win probability after the play, on average, "
+                         "for every choice."}
 
     def class_years(self, season: int, stamp: str) -> dict[tuple[str, str], str]:
         return load_cfb_class_years(season, stamp)

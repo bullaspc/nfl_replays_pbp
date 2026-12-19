@@ -68,6 +68,7 @@ RAW_COLS = [
     "punter_player_name", "yds_punted", "yds_punt_return", "punt_tb", "punt_blocked",
     "pointAfterAttempt.text", "status_type_completed",
     "start.homeTeamTimeouts", "start.awayTeamTimeouts", "end.homeTeamTimeouts", "end.awayTeamTimeouts",
+    "homeTeamSpread",
 ]
 
 # Player-leader columns the college feed doesn't have: it has no QB hits (it
@@ -1285,6 +1286,9 @@ def to_pbp(raw: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
     full = full.sort_values(["game_id", "_ord"], kind="stable").reset_index(drop=True)
     full["drive"] = _drives(full)
     full["play_id"] = full.groupby("game_id").cumcount().astype(float) + 1
+    # The pregame spread, home favored positive (the win probability model's).
+    spread = _num(df["homeTeamSpread"]).groupby(gid.astype(str)).first()
+    full["spread_line"] = full["game_id"].map(spread)
     full = full.drop(columns=["_ord", "_try", "_end"])
     for c in columns:
         if c not in full.columns:

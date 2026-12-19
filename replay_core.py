@@ -71,6 +71,10 @@ PBP_COLS = [
     "roof", "temp", "wind", "weather",
     # nflverse's head coaches (live NFL games: the schedule's; NaN for college)
     "home_coach", "away_coach",
+    # the pregame spread, the home team favored positive (nflverse's
+    # spread_line, sportsdataverse's homeTeamSpread): college's win
+    # probability model reads it for the 4th-down decisions
+    "spread_line",
 ]
 
 GAME_SECONDS = 3600.0
@@ -4667,8 +4671,9 @@ def fourth_situations(pbp: pd.DataFrame) -> pd.DataFrame:
     decision model takes: regulation, a pass, run, punt or field goal try not
     wiped out by a penalty. Columns: the model's state (`posteam`, `home`,
     `qtr`, half and game seconds left, `score_differential`, `ydstogo`,
-    `yardline_100`, both timeouts, `receive_2h_ko`, `season`, `roof`) plus
-    `choice` (Go / FG / Punt) and the row's index in `pbp` as `row`."""
+    `yardline_100`, both timeouts, `receive_2h_ko`, `season`, `roof`,
+    `spread_line`) plus `choice` (Go / FG / Punt) and the row's index in `pbp`
+    as `row`."""
     df = pbp.reset_index(drop=True)
     kind = df["play_type"].map({"pass": "Go", "run": "Go", "field_goal": "FG", "punt": "Punt"})
     no_play = df["desc"].astype(str).str.contains(r"\bNo Play\b", case=False, regex=True)
@@ -4699,6 +4704,8 @@ def fourth_situations(pbp: pd.DataFrame) -> pd.DataFrame:
         "receive_2h_ko": ((d["qtr"] <= 2) & (d["posteam"] == first_def[keep])).astype(float).to_numpy(),
         "season": d["season"].astype(float).to_numpy() if "season" in d.columns else np.nan,
         "roof": d["roof"].to_numpy() if "roof" in d.columns else None,
+        "spread_line": (d["spread_line"].astype(float).to_numpy()
+                        if "spread_line" in d.columns else np.nan),
         "coach": (np.where(is_home, d["home_coach"], d["away_coach"])
                   if {"home_coach", "away_coach"} <= set(d.columns) else None),
         "choice": kind[keep].to_numpy(),
@@ -4712,10 +4719,11 @@ def last_play(snap: Snap | None) -> bool:
             and snap.qtr in (2, 4) and snap.half_secs <= FOURTH_PLAY_SECS)
 
 
-def snap_fourth_situation(snap: Snap, roof=None) -> pd.DataFrame:
+def snap_fourth_situation(snap: Snap, roof=None, spread_line=np.nan) -> pd.DataFrame:
     """The next snap as a one-row `fourth_situations()` frame, without
     `choice`: a 4th down in regulation, or any down on the half's last play
-    (`last_play()`); empty otherwise."""
+    (`last_play()`); empty otherwise. `spread_line`: the game's pregame
+    spread, home favored positive."""
     if (snap is None or snap.qtr > 4 or snap.half_secs is None or snap.kickoff
             or (snap.down != 4 and not last_play(snap))):
         return pd.DataFrame()
@@ -4729,12 +4737,15 @@ def snap_fourth_situation(snap: Snap, roof=None) -> pd.DataFrame:
         "posteam_timeouts_remaining": snap.timeouts.get(snap.posteam),
         "defteam_timeouts_remaining": snap.timeouts.get(other),
         "receive_2h_ko": float(snap.qtr <= 2 and snap.posteam == snap.receives_2h),
-        "season": snap.season, "roof": roof}])
+        "season": snap.season, "roof": roof, "spread_line": spread_line}])
 
 
+# The state a WP model gets. `spread_line` (home favored positive, so it
+# needs no flip when the ball changes hands) is for college's model, which
+# reads the pregame spread; nflfastR's non-spread model ignores it.
 _WP_STATE_COLS = ["receive_2h_ko", "home", "half_seconds_remaining", "game_seconds_remaining",
                   "score_differential", "down", "ydstogo", "yardline_100",
-                  "posteam_timeouts_remaining", "defteam_timeouts_remaining"]
+                  "posteam_timeouts_remaining", "defteam_timeouts_remaining", "spread_line"]
 
 
 def _after(s: pd.DataFrame, yl, diff_change, flip: bool) -> pd.DataFrame:
@@ -4786,15 +4797,19 @@ def _half_over_wp(s: pd.DataFrame, pts, wp, kickoff_yl) -> np.ndarray:
     return out
 
 
-def fourth_down_wp(sits: pd.DataFrame, table: pd.DataFrame, wp, fg_prob, kickoff_yl) -> pd.DataFrame:
+def fourth_down_wp(sits: pd.DataFrame, table: pd.DataFrame, wp, fg_prob, kickoff_yl,
+                   xp_prob: float = FOURTH_XP_PROB, kick_back: float = FOURTH_KICK_BACK) -> pd.DataFrame:
     """The offense's win probability after going for it, kicking and punting
     on each of `sits` (`fourth_situations()` rows): columns Go, FG, Punt (NaN
     where the option is off: no field goal past `FOURTH_FG_MAX`, no punt
     inside `FOURTH_PUNT_MIN`), Conv % (the chance of converting), FG % and
     Best (the option with the highest). `wp(states)` is the WP model on
     `_WP_STATE_COLS` (the offense's), `fg_prob(sits)` the make chance per row,
-    `kickoff_yl(sits)` where the receiving team starts after a kickoff. On
-    the half's last play also TD % (a touchdown on the snap) and Last."""
+    `kickoff_yl(sits)` where the receiving team starts after a kickoff,
+    `xp_prob` how often a touchdown's try is worth 7, `kick_back` how far
+    behind the line a missed field goal gives the ball back (the NFL's spot of
+    the kick; 0 in college, which gives it back at the line). On the half's
+    last play also TD % (a touchdown on the snap) and Last."""
     out = pd.DataFrame(index=sits.index, columns=["Go", "FG", "Punt", "Conv %", "FG %"], dtype=float)
     if sits.empty or table is None or table.empty:
         out["Best"] = None
@@ -4815,7 +4830,7 @@ def fourth_down_wp(sits: pd.DataFrame, table: pd.DataFrame, wp, fg_prob, kickoff
     def after_td(pts):  # the other team's kickoff after the offense scores
         return wp_off(_after(s, kick, pts, True), True)
 
-    td_wp = FOURTH_XP_PROB * after_td(7) + (1 - FOURTH_XP_PROB) * after_td(6)
+    td_wp = xp_prob * after_td(7) + (1 - xp_prob) * after_td(6)
     new_yl = yl - togo - extra
     td = (yl <= togo) | (new_yl <= 0)
     first = wp_off(_after(s, np.maximum(new_yl, 1), 0, False), False)
@@ -4825,7 +4840,7 @@ def fourth_down_wp(sits: pd.DataFrame, table: pd.DataFrame, wp, fg_prob, kickoff
 
     pfg = np.asarray(fg_prob(s), dtype=float)
     make = wp_off(_after(s, kick, 3, True), True)
-    miss = wp_off(_after(s, np.minimum(100 - (yl + FOURTH_KICK_BACK), 80), 0, True), True)
+    miss = wp_off(_after(s, np.minimum(100 - (yl + kick_back), 80), 0, True), True)
     out_fg = np.where(yl <= FOURTH_FG_MAX, pfg * make + (1 - pfg) * miss, np.nan)
 
     punt = table[table["kind"] == "punt"].set_index("bin")["opp_yl"]
@@ -4844,7 +4859,7 @@ def fourth_down_wp(sits: pd.DataFrame, table: pd.DataFrame, wp, fg_prob, kickoff
         p_td = tdr.reindex(pd.Series(pd.cut(e["yardline_100"], FOURTH_TD_BINS, labels=False))
                            .fillna(0).astype(int)).fillna(0).to_numpy()
         after = lambda pts: _half_over_wp(e, pts, wp, kickoff_yl)
-        td_end = FOURTH_XP_PROB * after(7) + (1 - FOURTH_XP_PROB) * after(6)
+        td_end = xp_prob * after(7) + (1 - xp_prob) * after(6)
         none = after(0)
         out_go[end] = p_td * td_end + (1 - p_td) * none
         out_fg[end] = np.where(yl[end] <= FOURTH_FG_MAX, pfg[end] * after(3) + (1 - pfg[end]) * none, np.nan)
@@ -4883,12 +4898,14 @@ def _fourth_label(r) -> str:
 
 
 def fourth_down_table(calls: pd.DataFrame, coach_model: dict | None = None,
-                      compare: str | None = None) -> pd.DataFrame:
+                      compare: str | None = None, usual_label: str = "Coach usually") -> pd.DataFrame:
     """The replay's 4th-down decisions table: one row per call, Q, Clock,
     Team, Situation, Score (the offense's margin), the WP of each option,
     Call (the best), Choice, Verdict and WP lost; with `coach_model`, Coach
-    usually (the team's coach's likeliest choice there, `coach_probs()`) and,
-    for a `compare` coach, "<coach> would" (his likeliest choice there)."""
+    usually (the team's coach's likeliest choice there, `coach_probs()`; a
+    `fit_fourth_choice()` model gives the league's usual call, under
+    `usual_label`) and, for a `compare` coach, "<coach> would" (his likeliest
+    choice there)."""
     if calls.empty:
         return pd.DataFrame()
     usual = other = None
@@ -4909,7 +4926,7 @@ def fourth_down_table(calls: pd.DataFrame, coach_model: dict | None = None,
             "Situation": _fourth_label(r), "Score": "Tied" if m == 0 else f"{m:+d}",
             "Go": r["Go"], "FG": r["FG"], "Punt": r["Punt"], "Call": r["Best"],
             "Choice": r.get("choice"), "Verdict": r.get("Verdict"), "WP lost": r.get("lost"),
-            **({"Coach usually": usual[i]} if usual else {}),
+            **({usual_label: usual[i]} if usual else {}),
             **({f"{compare} would": other[i]} if other else {})})
     return pd.DataFrame(rows)
 

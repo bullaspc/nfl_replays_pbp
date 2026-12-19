@@ -1006,6 +1006,10 @@ if _area == "Game":
 
 
     _tos = timeouts_left(revealed, home, away)
+    # The pregame spread (home favored positive), which college's WP model reads.
+    _spread = (float(revealed["spread_line"].dropna().iloc[-1])
+               if "spread_line" in revealed.columns and revealed["spread_line"].notna().any() else float("nan"))
+    _n4 = league.fourth_notes()
     _wp_team = {}
     if not hide_wp and not revealed.empty:
         _now = _scenario_wp([snap_wp_state(_snap)]) if _snap is not None and _snap.half_secs is not None else None
@@ -1117,9 +1121,9 @@ if _area == "Game":
         _kick_call = None
         if _p is not None and not _snap.kickoff and (_snap.down == 4 or last_play(_snap)):
             _roof_c = revealed["roof"].dropna().iloc[-1] if revealed["roof"].notna().any() else None
-            _sit_c = snap_fourth_situation(_snap, _roof_c)
+            _sit_c = snap_fourth_situation(_snap, _roof_c, _spread)
             _wp_c = league.fourth_down_wp(_sit_c) if not _sit_c.empty else None
-            _cm_c = leagues.coach_model()
+            _cm_c = league.coach_model()
             if _wp_c is not None and _cm_c is not None and not (last_play(_snap) and _snap.qtr == 4 and _lead > 0):
                 _side_c = "home_coach" if _P == home else "away_coach"
                 _coach_c = (revealed[_side_c].dropna().iloc[0]
@@ -1128,8 +1132,8 @@ if _area == "Game":
                 _pc = coach_probs(pd.concat([_sit_c, _wp_c], axis=1), _cm_c, _coach_c).iloc[0]
                 _kick_call = ({"Pass": _pc["Go"] * _p, "Run": _pc["Go"] * (1 - _p), "FG": _pc["FG"], "Punt": _pc["Punt"]},
                               _coach_c)
-            # No WP model (college): the league's choices by the spot alone.
-            _ch_c = leagues.fourth_choice_model(league.key) if _wp_c is None and not _sit_c.empty else None
+            # No coach profiles (college): the league's choices by the spot alone.
+            _ch_c = leagues.fourth_choice_model(league.key) if _cm_c is None and not _sit_c.empty else None
             if _ch_c is not None and not (last_play(_snap) and _snap.qtr == 4 and _lead > 0):
                 _pc = coach_probs(kick_options(_sit_c), _ch_c).iloc[0]
                 _kick_call = ({"Pass": _pc["Go"] * _p, "Run": _pc["Go"] * (1 - _p), "FG": _pc["FG"],
@@ -1171,7 +1175,7 @@ if _area == "Game":
         # 4th down coming up: what the win probability model says to do.
         if not hide_wp:
             _roof = revealed["roof"].dropna().iloc[-1] if revealed["roof"].notna().any() else None
-            _sit4 = snap_fourth_situation(_snap, _roof)
+            _sit4 = snap_fourth_situation(_snap, _roof, _spread)
             _wp4 = league.fourth_down_wp(_sit4) if not _sit4.empty else None
             if _wp4 is not None and not _wp4.empty:
                 _r4 = _wp4.iloc[0]
@@ -1192,8 +1196,8 @@ if _area == "Game":
                         st.markdown(f"Last play of {_end_of}: " + "  \n".join(
                             ("**" + t + "**" if i == 0 else t) for i, (_, t) in enumerate(_parts)))
                         st.caption(f"The clock runs out on this snap, whatever the down. The field goal's chance is "
-                                   "nflfastR's make rate from this spot; the touchdown's, how often a pass or run "
-                                   "from here scored on the snap (3rd and 4th downs, NFL 2019–2025)."
+                                   f"{_n4['fg']} from this spot; the touchdown's, how often a pass or run "
+                                   f"from here scored on the snap ({_n4['downs']})."
                                    + (f" {_P}'s win probability after each: "
                                       + " · ".join(f"{o} {_r4[o]:.0%}" for o in ("FG", "Go") if pd.notna(_r4[o]))
                                       + " (the 2nd half's kickoff next)." if _snap.qtr == 2 else ""))
@@ -1206,12 +1210,12 @@ if _area == "Game":
                     st.markdown(f"4th-down call: **{_verb}**"
                                 + (" (close)" if _edge < FOURTH_TOSS_UP else f" by {_edge * 100:.1f} WP points")
                                 + " · " + " · ".join(f"{o} {w:.0%}" for o, w in _opts))
-                    st.caption(f"{_P}'s win probability after each choice (nflfastR's WP model): going converts "
-                               f"{_r4['Conv %']:.0%} of the time at this distance (3rd and 4th downs, NFL 2019–2025)"
+                    st.caption(f"{_P}'s win probability after each choice ({_n4['wp']}): going converts "
+                               f"{_r4['Conv %']:.0%} of the time at this distance ({_n4['downs']})"
                                + (f", the field goal is good {_r4['FG %']:.0%}" if pd.notna(_r4["FG %"]) else "")
                                + ".")
                     # What coaches do here: this team's coach, the average coach and one to compare.
-                    _cm = leagues.coach_model()
+                    _cm = league.coach_model()
                     if _cm is not None:
                         _side = "home_coach" if _P == home else "away_coach"
                         _own = (revealed[_side].dropna().iloc[0]
@@ -1381,8 +1385,9 @@ elif _area == "Plays":
         # Empty (not None) before the first 4th down where the league has a
         # model, so the tab is there from the start and the tabs don't change.
         _wps4 = None if hide_wp else league.fourth_down_wp(_sits4)
-        # No WP model (college): what teams usually do there instead. Not a
-        # win probability, so Hide win probability leaves it.
+        # No WP model (college with Hide win probability on, or its model
+        # unavailable): what teams usually do there instead. Not a win
+        # probability, so Hide win probability leaves it.
         _ch4 = leagues.fourth_choice_model(league.key) if _wps4 is None else None
     # Every field goal try and punt names its kicker: hidden with the player leaders.
     _kicks_df = None if hide_leaders else kick_log(revealed)
@@ -1522,15 +1527,18 @@ elif _area == "Plays":
                 _f4 = _ch4["fit"]
                 st.caption("Go, FG and Punt: how often FBS teams go for it, kick or punt in that spot "
                            f"(distance, field position, score and clock, {_f4['seasons'][0]}–{_f4['seasons'][1]}), "
-                           "the usual one underlined. What teams do, not what's best: college has no "
-                           "win probability model to grade the calls with. Expected: the go chances summed. "
-                           "Fakes count as going for it; regulation only.")
+                           "the usual one underlined. What teams do, not what's best"
+                           + (" (Hide win probability hides the model's grades)" if hide_wp else "")
+                           + ". Expected: the go chances summed. Fakes count as going for it; regulation only.")
             else:
                 _calls4 = fourth_down_calls(_sits4, _wps4)
                 _n_off = int((_calls4["Verdict"].str.startswith("Should")).sum())
                 st.caption(f"{len(_calls4)} 4th-down decisions so far"
                            + (f", {_n_off} against the model" if _n_off else "") + ".")
-                _cm4 = leagues.coach_model()
+                _n4 = league.fourth_notes()
+                _cm4 = league.coach_model()
+                # Without coach profiles (college), what teams usually do in each spot.
+                _usual4 = leagues.fourth_choice_model(league.key) if _cm4 is None else None
                 _cmp4 = None
                 if _cm4 is not None:
                     _known4 = coach_picks(_cm4)
@@ -1543,24 +1551,26 @@ elif _area == "Plays":
                                               "the ones with 300+ 4th downs (2019–2025) who go for it clearly "
                                               "more or less than the average coach, most aggressive first.")
                     _cmp4 = None if _cmp4 == "—" else _cmp4
-                stat_table(style_fourth_downs(fourth_down_table(_calls4, _cm4, _cmp4)), hide_index=True)
+                stat_table(style_fourth_downs(fourth_down_table(_calls4, _cm4 or _usual4, _cmp4,
+                                                                "Coach usually" if _cm4 else "Teams usually")),
+                           hide_index=True)
                 _sum4 = fourth_down_summary(_calls4)
                 st.caption(" · ".join(
                     f"**{t}**: went {r['Go %']:.0%}, model says go {r['Model go %']:.0%}, "
                     f"{r['WP lost']:.1f} WP points given up" for t, r in _sum4.iterrows()))
-                st.caption("Each option is the offense's win probability after it (nflfastR's WP model): "
+                st.caption(f"Each option is the offense's win probability after it ({_n4['wp']}): "
                            "going for it weighs a first down past the marker (or a touchdown) against the "
-                           "other team's ball at the spot, at the conversion rate for that distance (3rd and "
-                           "4th downs, NFL 2019–2025); the field goal nflfastR's make rate, a miss giving the "
-                           "ball at the spot of the kick; the punt the average spot the other team starts "
+                           "other team's ball at the spot, at the conversion rate for that distance "
+                           f"({_n4['downs']}); the field goal {_n4['fg']}, {_n4['miss']} (or the 20); "
+                           "the punt the average spot the other team starts "
                            "from after one from there. Best option underlined; a call within "
                            f"{FOURTH_TOSS_UP * 100:.0f} WP point of it is Close. WP lost is in points. "
-                           "Coach usually: what the team's head coach most often does in spots like it "
-                           "(NFL 2019–2025, his lean shrunk toward the average coach); a coach picked above "
-                           "adds what he would usually do on each. "
-                           "Fakes count as going for it; regulation only. Checked by "
-                           "tools/validate_fourth_downs.py: in 2025 the chosen option's WP was within "
-                           "0.3 points of nflverse's after the play, on average, for every choice.")
+                           + ("Coach usually: what the team's head coach most often does in spots like it "
+                              "(NFL 2019–2025, his lean shrunk toward the average coach); a coach picked above "
+                              "adds what he would usually do on each. " if _cm4 else
+                              "Teams usually: what FBS teams most often do in spots like it (distance, field "
+                              "position, score and clock). " if _usual4 else "")
+                           + "Fakes count as going for it; regulation only. " + _n4.get("check", ""))
     if "Kicks" in _pt:
         with _pt["Kicks"]:
             if _kicks_df.empty:
