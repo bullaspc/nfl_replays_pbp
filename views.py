@@ -272,8 +272,10 @@ _PLAYER_FORMATS = {"SR%": "{:.1f}%", "aDOT": "{:.1f}", "EPA/play": "{:.2f}",
                    "Total EPA": "{:+.1f}", **NGS_FORMATS}
 def style_defense_table(df: pd.DataFrame):
     """A defensive leaders table: counts, shown as 1 or 0.5 (half sacks and
-    half TFLs) rather than 1.0."""
-    return df.style.format("{:g}", subset=df.select_dtypes("number").columns)
+    half TFLs) rather than 1.0; the season's Tkl % as a percent."""
+    nums = [c for c in df.select_dtypes("number").columns if c != "Tkl %"]
+    styled = df.style.format("{:g}", subset=nums)
+    return styled.format("{:.1%}", subset=["Tkl %"], na_rep="—") if "Tkl %" in df.columns else styled
 
 
 _KICK_FORMATS = {"EPA": "{:+.2f}", "FG%": "{:.1f}", "Long": "{:.0f}", "Avg": "{:.1f}", "Net": "{:.1f}",
@@ -360,18 +362,33 @@ def _share_bars(col: pd.Series) -> list[str]:
     return out
 
 
-_USAGE_FORMATS = {"Opp %": "{:.0%}", "Tgt %": "{:.0%}", "FD+TD %": "{:.0%}", "Expl %": "{:.0%}",
+_USAGE_FORMATS = {"Opp/G": "{:.1f}", "Opp %": "{:.0%}", "Tgt %": "{:.0%}", "FD+TD %": "{:.0%}", "Expl %": "{:.0%}",
                   "EPA/opp": "{:+.2f}", "Share": "{:.0%}"}
 
 
-def style_usage_table(df: pd.DataFrame):
-    """replay_core.usage_table() / defense_usage_table(): shares drawn as
-    bars against the column's largest, EPA/opp green or red by its sign."""
+def style_usage_table(df: pd.DataFrame, dists: dict | None = None,
+                      qualified: pd.Series | None = None):
+    """replay_core.usage_table() / defense_usage_table() / season_usage():
+    shares drawn as bars against the column's largest; EPA/opp green or red
+    by its sign, or with `dists` ({column: sorted values}, the Season stats
+    leaderboard) those columns colored by percentile on the `qualified`
+    rows."""
     styled = df.style.format({c: f for c, f in _USAGE_FORMATS.items() if c in df.columns},
                              na_rep="—")
     bars = [c for c in ("Opp %", "Tgt %", "Share") if c in df.columns]
     if bars:
         styled = styled.apply(_share_bars, subset=bars)
+    cols = [c for c in (dists or {}) if c in df.columns]
+    if cols:
+        ok = (pd.Series(True, index=df.index) if qualified is None
+              else qualified.reindex(df.index, fill_value=False))
+
+        def _colors(col):
+            arr = dists[col.name]
+            return [percentile_color(percentile_of(float(v), arr)) if q and pd.notna(v) and len(arr)
+                    else "" for v, q in zip(col, ok)]
+
+        return styled.apply(_colors, subset=cols)
     if "EPA/opp" in df.columns:
         styled = smap(styled, _sign_tint, subset=["EPA/opp"])
     return styled
@@ -640,12 +657,19 @@ def _result_tint(result: str) -> str:
     return "" if rgb is None else "background-color: rgba({}, {}, {}, 0.35); font-weight: bold".format(*rgb)
 
 
+# Per game, around 0: the middle eight's margin and turnover luck.
+_SEASON_SIGNED = {"M8 Margin": "{:+.1f}", "TO Luck": "{:+.2f}", "Luck Pts": "{:+.1f}"}
+
+
 def _season_format(col: str):
     """A formatter for one season table column, as `style_season_table`'s."""
     if col == "TOP":
         return fmt_top
     if col == "Avg Start":
         return start_label
+    if col in _SEASON_SIGNED:
+        f = _SEASON_SIGNED[col]
+        return lambda v: "—" if pd.isna(v) else f.format(v)
     if col in _RATE_ROWS or (col.endswith("%") and col not in LINE_COUNT_ROWS):
         f = "{:.1%}"
     elif col in _EPA_ROWS or col.endswith("EPA/play"):  # the charting's PA / Blitz EPA/play too

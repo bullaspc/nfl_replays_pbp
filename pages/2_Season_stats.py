@@ -20,7 +20,9 @@ fresh.reload_stale()
 import leagues
 import spoilers
 from rosters import load_roster, roster_groups, roster_table
-from replay_core import (FRANCHISE_MOVES, SEASON_ADJUST_SKIP, SEASON_VOLUME, MIX_DECIDED_WP, MIX_OPEN_WP,
+from replay_core import (FRANCHISE_MOVES, SEASON_ADJUST_SKIP, SEASON_VOLUME,
+    MIDDLE8_SECS, FUMBLE_RECOVERY_RATE, INT_PER_PASS_DEFENSED, TURNOVER_POINTS,
+    USAGE_GLOSSARY, USAGE_MIN_PER_GAME, USAGE_RATE_COLS, share_hhi, MIX_DECIDED_WP, MIX_OPEN_WP,
     MIX_PREDICTABILITY, MIX_BOUNDS, MIX_EVEN_Z, season_play_mix,
     ADJUST_MAX_PASSES, CHART_ROWS, CLASS_COL, COMPARE_ABS_FULL, COMPARE_FULL_PCT, COMPARE_MODES, PLAYER_LOWER_IS_BETTER, EXPLOSIVE_RUN_YDS, HEAVY_BOX, LINE_ROWS, NGS_CHART_COLS, NGS_COLS, NGS_GLOSSARY,
     NGS_RATE_COLS, PLAYER_GLOSSARY, SCATTER_HIGHER_IS_BETTER, SCATTER_LOWER_IS_BETTER,
@@ -35,7 +37,7 @@ from replay_core import (FRANCHISE_MOVES, SEASON_ADJUST_SKIP, SEASON_VOLUME, MIX
     FOURTH_FG_MAX, FOURTH_PLAY_SECS, FOURTH_PUNT_MIN, FOURTH_TOSS_UP, _ordinal, fourth_down_summary,
     fourth_down_table, COACH_ZONE_LABELS, COACH_ZONES, coach_table,
 )
-from views import (draft_note, style_play_mix, 
+from views import (draft_note, style_play_mix, style_usage_table,
     mobile_css, section_nav, pass_tendency_figure, player_scatter_figure, run_tendency_figure, stat_table,
     team_scatter_figure,
     style_availability_summary, SCATTER_MAX_LABELS,
@@ -63,6 +65,10 @@ TEAM_VIEWS = {
                "Scoring Opps", "Pts/Opp", "RZ Trip TD%"],
     "EPA": ["Games", "Total EPA", "Off. EPA", "ST EPA", "Penalty EPA", "EPA/play", "Pass EPA/play",
             "Rush EPA/play", "SR"],
+    # The middle eight and turnover luck (a defense: what it allowed in the
+    # middle eight; luck is its team's, in the offense table)
+    "Middle 8 & luck": ["Games", "M8 Pts", "M8 Margin", "M8 EPA/play", "Turnovers", "TO Luck",
+                        "Luck Pts"],
     "Volume": ["Games", "Plays", "Pass Plays", "Rush Plays", "Rush+Comp", "Pass Yds", "Rush Yds",
                "Total Yds", "Drives", "Scoring Opps", "Turnovers", "Lost Poss.", "Penalties", "Penalty Yds",
                "TOP"],
@@ -72,7 +78,8 @@ TEAM_VIEWS = {
 }
 SIDES = {"Offense": "posteam", "Defense (allowed)": "defteam"}
 PLAYER_KINDS = {"Passing": "passing", "Rushing": "rushing", "Receiving": "receiving",
-                "Defense": "defenders", "Kicking": "kicking", "Punting": "punting"}
+                "Usage": "usage", "Defense": "defenders", "Kicking": "kicking",
+                "Punting": "punting"}
 _TODAY = date.today()
 # A season is named for the year it starts in; before September it's last year's.
 LATEST_SEASON = _TODAY.year if _TODAY.month >= 9 else _TODAY.year - 1
@@ -496,7 +503,8 @@ with tab_teams:
         # EPA/play where the view has it (Pts/Drive in the Drives view), else its
         # first stat with a best and worst, never a count.
         rated = [c for c in sortable if c not in SEASON_VOLUME] or sortable
-        default_sort = next((c for c in ("EPA/play", "Pts/Drive") if c in sortable), rated[0])
+        default_sort = next((c for c in ("EPA/play", "Pts/Drive", "M8 Margin") if c in sortable),
+                            rated[0])
         sort_by = c3.selectbox("Sort by", sortable, index=sortable.index(default_sort),
                                key=f"_ss_sort_{view}")
         # Best first: by rank, so "lower is better" stats sort the right way.
@@ -793,6 +801,18 @@ with tab_team:
                                hide_index=True)
     if draft_board:
         st.caption(f"{draft_note(season)}.")
+    use = tables.get("usage", pd.DataFrame())
+    use = use[use["Team"] == team].drop(columns="Team") if not use.empty else use
+    if not use.empty:
+        with st.expander("Usage: who gets the ball", expanded=False, key="_ss_exp_usage"):
+            stat_table(style_usage_table(with_draft(with_class_year(
+                use.reset_index(drop=True), class_years, team), draft_board, team)),
+                hide_index=True)
+            st.caption(f"Target concentration (HHI): {share_hhi(use['Tgt %']):.2f} · "
+                       f"opportunities {share_hhi(use['Opp %']):.2f} (the sum of the squared "
+                       "shares: 1 = one player got them all, 0.20 = five evenly) · "
+                       + " · ".join(f"{c}: {v}" for c, v in USAGE_GLOSSARY.items())
+                       + " · as played. Every team's: the Players tab's Usage leaderboard.")
 
     # 4th downs: each call against the league's win probability after going,
     # kicking and punting (replay_core.fourth_down_wp; nflfastR's for the NFL,
@@ -1008,8 +1028,47 @@ def _special_leaderboard(kind: str, c2, c3) -> None:
                + (f" {draft_note(season)}." if draft_board else ""))
 
 
+def _usage_leaderboard(c2, c3) -> None:
+    """The Players tab's Usage leaderboard: who gets the ball, every ball
+    carrier and target over a minimum of opportunities, as played."""
+    df = tables.get("usage", pd.DataFrame())
+    if multi:
+        df = _stacked("usage", df)
+    if df.empty:
+        st.info("No carries or targets in this selection.")
+        return
+    df = df[df["Team"].map(_current_team).isin(shown_teams)]
+    default = max(1, round(USAGE_MIN_PER_GAME * games_max * play_share))
+    min_n = int(c2.number_input("Min opportunities", min_value=0, value=default, step=5,
+                                key=f"_ss_min_usage_{default}"))
+    numeric = [c for c in df.columns if c not in ("Player", "Team", "Season", CLASS_COL)
+               and pd.api.types.is_numeric_dtype(df[c])]
+    sort_by = c3.selectbox("Sort by", numeric, index=numeric.index("Opp"), key="_ss_psort_usage")
+    df = df[df["Opp"] >= min_n]
+    dists = {c: np.sort(df[c].dropna().to_numpy(float)) for c in USAGE_RATE_COLS}
+    top_n = st.slider("Show", 10, 200, 50, step=10, key="_ss_topn")
+    df = df.sort_values(sort_by, ascending=False, kind="stable").head(top_n).reset_index(drop=True)
+    if df.empty:
+        st.info(f"No one has {min_n}+ opportunities in this selection.")
+        return
+    df = _with_badges(df)
+    df.index = df.index + 1
+    stat_table(style_usage_table(df, dists))
+    st.caption(f"Season totals ({sel_note.replace(' · opponent-adjusted', '')}), as played: no "
+               "opponent adjustment. **G** games with an opportunity, **Opp/G** per game; "
+               + "; ".join(f"**{c}** {v}" for c, v in USAGE_GLOSSARY.items()) + " (shares of his "
+               "team's over the same plays: a traded player has a row per team). "
+               f"{', '.join(USAGE_RATE_COLS)} colors rank each player among those with {min_n}+ "
+               "opportunities · green = top · red = bottom."
+               + (" Yr is the class year on the season's roster." if class_years else "")
+               + (f" {draft_note(season)}." if draft_board else ""))
+
+
 def _leaderboard(kind: str, c2, c3) -> None:
     """The Players tab's `kind` leaderboard, with its minimum and sort controls."""
+    if kind == "usage":
+        _usage_leaderboard(c2, c3)
+        return
     if kind in KICK_VOLUME_COL:
         _special_leaderboard(kind, c2, c3)
         return
@@ -1262,6 +1321,18 @@ is in one part at most, so the parts add up. Special teams and penalty EPA are n
 the team it helped and against the other, so a return touchdown is the returners' and a false start the
 defense's. They're the team's own, so the defense table has Off. EPA (what it allowed) only; they aren't
 opponent-adjusted, and adjusted Total EPA is adjusted Off. EPA plus the two.
+
+**Middle 8 & luck.** The middle eight is the last {MIDDLE8_SECS // 60}:00 of the 1st half and the
+first {MIDDLE8_SECS // 60}:00 of the 2nd (by the clock before the snap), where a score before the half and
+the 2nd half's first drive can make two in a row: M8 Pts (per game) are the points the team scored in it
+any way, M8 Margin those less the points it allowed, M8 EPA/play its passes and runs there; for a defense
+M8 Pts and M8 EPA/play are what it allowed. Turnover luck is Bill Connelly's: an offense's expected
+turnovers are {FUMBLE_RECOVERY_RATE:.0%} of its fumbles (recovering one is about a coin flip) plus
+{INT_PER_PASS_DEFENSED:.0%} of the passes defensed against it (interceptions plus breakups; his share
+is 22%, from older college data; this data's is 19%), over its scrimmage plays; TO Luck (per game) is the
+team's turnover margin less the expected one, Luck Pts that × {TURNOVER_POINTS:g} points, positive for
+the luckier team. A game whose text names no pass breakups counts its interceptions as expected. Neither
+is opponent-adjusted.
 
 **Over expected.** CPOE is completion % over expected, in percentage points: nflfastR's completion
 probability model per pass{" (the college data has none, so it's blank)" if _college else ""}. RYOE/att

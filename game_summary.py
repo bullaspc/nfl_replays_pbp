@@ -25,7 +25,10 @@ import anthropic
 import pandas as pd
 
 from replay_core import (LINE_COUNT_ROWS, TENDENCY_DOWNS, edge_label, has_air_yards, nullified_snaps,
-                          pass_tendencies, period_label, run_tendencies, start_label)
+                          pass_tendencies, period_label, run_tendencies, start_label,
+                          FUMBLE_RECOVERY_RATE, INT_PER_PASS_DEFENSED, MIDDLE8_SECS, TURNOVER_POINTS,
+                          defense_usage_table, middle8_status, middle8_table, share_hhi,
+                          turnover_luck, usage_table)
 
 # ---------- Providers ----------
 # name → (label, default model, default base URL, key settings, key sent as Bearer).
@@ -356,6 +359,68 @@ def defense_table(ctx: GameContext) -> pd.DataFrame:
     return out.reset_index()
 
 
+# Usage in the snapshot: each team's busiest players; get_usage has them all.
+USAGE_SNAPSHOT_ROWS = 5
+_USAGE_SHOWN = ["Player", "Opp", "Opp %", "Car", "Tgt", "Tgt %", "FD+TD", "Expl", "RZ", "Late",
+                "Late conv", "EPA/opp"]
+
+
+def _usage_rows(ctx: GameContext, team: str, n: int | None = None) -> pd.DataFrame:
+    """`usage_table` over the revealed plays, shares in percent, for the model."""
+    df = usage_table(ctx.revealed, team)
+    if df.empty:
+        return df
+    df = df[_USAGE_SHOWN].head(n) if n else df[_USAGE_SHOWN]
+    return df.assign(**{"Opp %": (df["Opp %"] * 100).round(), "Tgt %": (df["Tgt %"] * 100).round(),
+                        "EPA/opp": df["EPA/opp"].round(2)})
+
+
+def _hhi_line(ctx: GameContext, team: str) -> str:
+    df = usage_table(ctx.revealed, team)
+    if df.empty:
+        return f"{team}: no carries or targets yet"
+    return (f"{team}: targets {share_hhi(df['Tgt %']):.2f}, opportunities "
+            f"{share_hhi(df['Opp %']):.2f}")
+
+
+def extras_text(ctx: GameContext) -> str:
+    """The middle eight, turnover luck and usage, as the snapshot's text."""
+    m8 = middle8_status(ctx.revealed)
+    mins = MIDDLE8_SECS // 60
+    if m8 == "before":
+        middle = f"Middle 8 (the last {mins}:00 of the 1st half and the first {mins}:00 of the 2nd): not reached yet."
+    else:
+        t = middle8_table(ctx.revealed, ctx.home, ctx.away).round(2)
+        middle = (f"Middle 8: the last {mins}:00 of the 1st half and the first {mins}:00 of the 2nd, where a "
+                  "score before the half and the 2nd half's first drive can make two in a row"
+                  + (" (still going)" if m8 == "in" else "")
+                  + ". Points are scored any way; Plays, EPA/play, SR and Yds/Play are each "
+                  f"offense's passes and runs in it.\n{_csv(t, index=True)}")
+    luck, ints = turnover_luck(ctx.revealed, ctx.home, ctx.away)
+    luck_txt = (f"Turnover luck: each offense's turnovers against the expected, over its scrimmage plays. "
+                f"Expected = {FUMBLE_RECOVERY_RATE:.0%} of its fumbles (recovering one is about a coin "
+                "flip) + " + (f"{INT_PER_PASS_DEFENSED:.0%} of the passes defensed against it "
+                              "(interceptions + breakups)" if ints else
+                              "its interceptions as thrown (this game's data names no breakups)")
+                + f". Luck (TO) = the team's turnover margin less the expected one, Luck (pts) × "
+                f"{TURNOVER_POINTS:g} points a turnover; positive = luckier, the two teams' add to 0. "
+                "It says how much of a turnover margin was the bounce of the ball (fumbles recovered, "
+                "passes defensed that were or weren't caught) rather than play, so use it to put "
+                "turnovers in proportion, not to excuse them.\n"
+                f"{_csv(luck.round(2), index=True)}")
+    usage = "\n\n".join(f"{team}:\n{_csv(_usage_rows(ctx, team, USAGE_SNAPSHOT_ROWS))}"
+                         for team in (ctx.away, ctx.home))
+    usage_txt = (f"Usage: who got the ball, each team's {USAGE_SNAPSHOT_ROWS} busiest players "
+                 "(get_usage has every player and the tackles). Opp = carries + targets, Opp % and "
+                 "Tgt % shares of the team's (percent), FD+TD first downs or touchdowns on them, "
+                 "Expl explosive plays (runs of 10+, catches of 20+), RZ opportunities inside the 20, "
+                 "Late on 3rd and 4th down and Late conv those converted, EPA/opp EPA per "
+                 "opportunity. Concentration (HHI, the sum of squared shares: 1 = one player got "
+                 f"them all, 0.20 = five evenly): {_hhi_line(ctx, ctx.away)}; {_hhi_line(ctx, ctx.home)}."
+                 f"\n{usage}")
+    return f"{middle}\n\n{luck_txt}\n\n{usage_txt}"
+
+
 def snapshot(ctx: GameContext) -> str:
     """The dashboard as text: the agent's starting point."""
     status, final = game_status(ctx.revealed)
@@ -392,7 +457,9 @@ Offense: the dashboard's Team stats. "pct" is the percentile against {_LEAGUE[ct
 {_csv(offense_table(ctx))}
 
 Defense: what each defense allowed, and its own pressure, stops and takeaways.
-{_csv(defense_table(ctx))}{line}{tend}"""
+{_csv(defense_table(ctx))}{line}{tend}
+
+{extras_text(ctx)}"""
 
 
 # ---------- Tools ----------
@@ -529,6 +596,15 @@ def _leaders(ctx: GameContext, team: str, unit: str) -> str:
     return _csv(ctx.leaders.get((team, unit)))
 
 
+def _usage(ctx: GameContext, team: str) -> str:
+    tackles = defense_usage_table(ctx.revealed, team)
+    if not tackles.empty:
+        tackles = tackles.assign(Share=(tackles["Share"] * 100).round())
+    return (f"Offense (concentration {_hhi_line(ctx, team)}):\n{_csv(_usage_rows(ctx, team))}\n\n"
+            "Defense, tackles on scrimmage plays (Tkl = solo + assists, Share = percent of the "
+            f"team's):\n{_csv(tackles) if not tackles.empty else '(the data names no tacklers)'}")
+
+
 def _tools(ctx: GameContext, strict: bool) -> list[dict]:
     team = {"type": "string", "enum": [ctx.away, ctx.home, "both"]}
     specs = [
@@ -565,6 +641,12 @@ def _tools(ctx: GameContext, strict: bool) -> list[dict]:
          "side, and pass share and results by depth × side, next to the league's. "
          + _tendency_note(ctx),
          {"downs": {"type": "string", "enum": list(_TEND_DOWNS)}}, ["downs"]),
+        ("get_usage",
+         "Who got the ball for one team: every player with a carry or target (opportunities, "
+         "shares of the team's, first downs or touchdowns, explosive plays, red-zone and "
+         "late-down opportunities, EPA per opportunity), its target concentration, and each "
+         "defender's tackles and share of the team's.",
+         {"team": {"type": "string", "enum": [ctx.away, ctx.home]}}, ["team"]),
         ("get_player_leaders",
          "The dashboard's Player leaders for one team and unit. Defense lists "
          + _LEAGUE[ctx.league]["defense"] + ".",
@@ -599,6 +681,8 @@ def _run_tool(ctx: GameContext, name: str, args: dict) -> str:
         return _tendencies(ctx, args.get("downs") or "all")
     if name == "get_player_leaders":
         return _leaders(ctx, args["team"], args["unit"])
+    if name == "get_usage":
+        return _usage(ctx, args["team"])
     return f"Unknown tool {name!r}."
 
 
@@ -608,7 +692,7 @@ SYSTEM_PROMPT = """You are {analyst} inside a spoiler-free replay app. The fan i
 Ground rules:
 - Use only the numbers in the dashboard snapshot and in tool results. Don't invent stats, players or plays, and don't bring in outside knowledge of these teams, their season (beyond the records the snapshot lists) or this game.
 - Your data stops at the viewer's current play. If the game isn't over, describe where it stands. Never predict, hint at or speculate about what happens next or how it ends.
-- Support each claim with numbers from the data: EPA/play, success rate, 3rd-down rate, red-zone results, turnovers, sacks and pressure, line play, where each offense ran and threw (and how it worked against the league's split), explosive plays, field position, WPA. Use the percentiles to say whether a number is actually good or bad. Name the players who drove it, from the player leaders and play text.
+- Support each claim with numbers from the data: EPA/play, success rate, 3rd-down rate, red-zone results, turnovers, sacks and pressure, line play, where each offense ran and threw (and how it worked against the league's split), explosive plays, field position, the middle eight, turnover luck, who got the ball (usage), WPA. Use the percentiles to say whether a number is actually good or bad. Name the players who drove it, from the player leaders and play text.
 - Look at the key plays (turnovers, biggest win-probability swings, explosive plays, 4th downs, red-zone trips) with the tools before writing about them. Make several tool calls in one turn when you need several things. Skip tools that won't change the story.
 
 Terms: EPA is expected points added by a play ({model}). A successful play has positive EPA; EPA/play and success rate, the team's and the players', also count a pass or run a penalty wiped out (its EPA is the penalty's). WPA is the change in the home team's win probability on a play. ED SR is the success rate on 1st and 2nd down, passes and runs together. CPOE is completion percentage over expected, in points (nflfastR's completion model); RYOE is rushing yards over expected per designed run, against the league's average run from the same down, distance and field position. A defense's numbers are what it allowed.{notes}
@@ -684,6 +768,8 @@ def describe_lookup(name: str, args: dict) -> str:
             f" on {downs} downs" if downs in ("early", "late") else "")
     if name == "get_player_leaders":
         return f"Checking {team}'s {args.get('unit')} leaders"
+    if name == "get_usage":
+        return f"Checking who got the ball for {team}"
     return f"Looking up {name}"
 
 

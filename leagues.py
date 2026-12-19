@@ -1824,8 +1824,10 @@ def season_plays(league: League, season: int, stamp: str, weeks: tuple[int, int]
     pbp = pbp[keep]
     if play_filter == core.NO_FILTER:
         return pbp
-    # The score before each play needs whole games, so it's taken first.
-    return core.filter_plays_by(pbp.assign(_margin=core.pre_play_margin(pbp)), play_filter)
+    # The score before each play, and the points on it (the middle eight),
+    # need whole games, so they're taken first.
+    return core.filter_plays_by(pd.concat([pbp.assign(_margin=core.pre_play_margin(pbp)),
+                                           core.play_points(pbp)], axis=1), play_filter)
 
 
 # How the Season stats page's numbers are taken: as played, or adjusted for
@@ -1925,6 +1927,8 @@ def _build_season_tables(league_name: str, season: int, stamp: str, weeks: tuple
         # Kickers and punters, as played (no opponent adjustment).
         "kicking": core.season_kickers(team_plays, teams=ranked or None),
         "punting": core.season_punters(team_plays, teams=ranked or None),
+        # Who gets the ball, as played.
+        "usage": core.season_usage(team_plays, teams=ranked or None),
         "situational_team": situational,
         "situational_defense": _rows(sit_defense),
         "situational": core.situational_distributions_from(situational),
@@ -1939,7 +1943,7 @@ def season_tables(league: League, season: int, stamp: str, weeks: tuple[int, int
                   venue: str = "All") -> dict:
     """The Season stats page's tables for the selection, cached: "offense" /
     "defense" (`core.season_team_table`, the ranked teams only), the
-    "passing" / "rushing" / "receiving" / "defenders" leaderboards, each
+    "passing" / "rushing" / "receiving" / "defenders" / "usage" leaderboards, each
     ranked offense's situational success ("situational_team",
     `core.season_situational`) and their distributions ("situational"),
     what each ranked defense allowed by situation ("situational_defense"), the

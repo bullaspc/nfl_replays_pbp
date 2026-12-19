@@ -1716,6 +1716,19 @@ def middle8_mask(df: pd.DataFrame) -> pd.Series:
             | ((q == 3) & (gsr >= 1800 - MIDDLE8_SECS))).fillna(False)
 
 
+def play_points(pbp: pd.DataFrame) -> pd.DataFrame:
+    """Points each side scored on each row (`_home_pts`, `_away_pts`): its
+    totals less the previous row's within its game (the totals are after
+    the play). `pbp` must hold whole games, in order: taken before a
+    situation filter drops rows, as `pre_play_margin` is."""
+    g = pbp["game_id"]
+    sc = pbp[["total_home_score", "total_away_score"]].apply(pd.to_numeric, errors="coerce")
+    sc = sc.groupby(g).ffill().fillna(0.0)
+    d = (sc - sc.groupby(g).shift().fillna(0.0)).clip(lower=0)
+    return pd.DataFrame({"_home_pts": d["total_home_score"], "_away_pts": d["total_away_score"]},
+                        index=pbp.index)
+
+
 def middle8_status(revealed: pd.DataFrame) -> str:
     """Where the cursor is against the window: "before", "in" or "after"."""
     if revealed.empty:
@@ -1736,9 +1749,8 @@ def middle8_table(revealed: pd.DataFrame, home: str, away: str) -> pd.DataFrame:
     SR (snaps a penalty wiped out included, as Team stats counts them),
     yards per play, turnovers (interceptions and lost fumbles)."""
     win = middle8_mask(revealed)
-    scores = revealed[["total_home_score", "total_away_score"]].apply(
-        pd.to_numeric, errors="coerce").ffill().fillna(0)
-    gained = scores.diff().fillna(scores).clip(lower=0)[win]
+    gained = play_points(revealed)[win].rename(
+        columns={"_home_pts": "total_home_score", "_away_pts": "total_away_score"})
     null_pass, null_rush = nullified_snaps(revealed)
     snap = ((revealed["pass_attempt"] == 1) | (revealed["rush_attempt"] == 1)
             | null_pass | null_rush) & win
@@ -1775,6 +1787,27 @@ INT_PER_PASS_DEFENSED = 0.19
 TURNOVER_POINTS = 5.0
 LUCK_ROWS = ["Fumbles", "Lost", "Exp. lost", "Passes defensed", "INTs", "Exp. INTs",
              "Turnovers", "Exp. turnovers", "Luck (TO)", "Luck (pts)"]
+
+
+def turnover_luck_plays(pbp: pd.DataFrame) -> pd.DataFrame:
+    """Each scrimmage play's part in `turnover_luck`, for whole seasons:
+    posteam, defteam, game_id, `_exp` (its expected turnovers) and `_act`
+    (its turnovers). A game whose data names no pass breakups but has an
+    interception counts its interceptions as expected (`turnover_luck`)."""
+    t = pbp[((pbp["pass_attempt"] == 1) | (pbp["rush_attempt"] == 1))
+            & (pbp["play_type"] != "no_play")]
+    pd_col = "pass_defense_1_player_name"
+    ints = t["interception"].fillna(0) == 1
+    lost = t["fumble_lost"].fillna(0) == 1
+    fum = ((t["fumble"].fillna(0) == 1) | lost) if "fumble" in t.columns else lost
+    named = t[pd_col].notna() if pd_col in t.columns else pd.Series(False, index=t.index)
+    has_pd = (named.groupby(t["game_id"]).transform("any")
+              | ~ints.groupby(t["game_id"]).transform("any"))
+    defensed = ints | (named & (t["pass_attempt"] == 1))
+    exp = FUMBLE_RECOVERY_RATE * fum + np.where(has_pd, INT_PER_PASS_DEFENSED * defensed, ints)
+    return pd.DataFrame({"game_id": t["game_id"], "posteam": t["posteam"], "defteam": t["defteam"],
+                         "_exp": exp.astype(float),
+                         "_act": lost.astype(float) + ints.astype(float)}, index=t.index)
 
 
 def turnover_luck(revealed: pd.DataFrame, home: str, away: str) -> tuple[pd.DataFrame, bool]:
@@ -1834,18 +1867,16 @@ USAGE_GLOSSARY = {
 DEF_USAGE_COLS = ["Player", "Tkl", "Solo", "Ast", "Share"]
 
 
-def usage_table(revealed: pd.DataFrame, team: str) -> pd.DataFrame:
-    """Who gets the ball (`USAGE_COLS`): every player of `team` with a carry
-    or a target so far (real plays: one a penalty wiped out was never his),
-    most opportunities first."""
-    td = revealed[(revealed["posteam"] == team) & (revealed["play_type"] != "no_play")]
+def _usage_plays(td: pd.DataFrame) -> pd.DataFrame:
+    """The carries (no kneels) and targets in `td`, real plays only (one a
+    penalty wiped out was never his), one row each with Player and the
+    flags `usage_table` counts."""
+    td = td[td["play_type"] != "no_play"]
     no_spike = td["qb_spike"].fillna(0) == 0
     car = td[(td["rush_attempt"] == 1) & (td["qb_kneel"].fillna(0) == 0)
              & td["rusher_player_name"].notna()]
     tgt = td[(td["pass_attempt"] == 1) & no_spike & td["receiver_player_name"].notna()
              & (td["sack"].fillna(0) == 0)]
-    if car.empty and tgt.empty:
-        return pd.DataFrame(columns=USAGE_COLS)
     car = car.assign(Player=car["rusher_player_name"], _car=1, _tgt=0,
                      _expl=car["rushing_yards"].fillna(0) >= EXPLOSIVE_RUN_YDS)
     tgt = tgt.assign(Player=tgt["receiver_player_name"], _car=0, _tgt=1,
@@ -1857,20 +1888,79 @@ def usage_table(revealed: pd.DataFrame, team: str) -> pd.DataFrame:
     p["_o40"] = p["yardline_100"] <= SCORING_OPP_YDS
     p["_late"] = p["down"].isin([3, 4])
     p["_lconv"] = p["_late"] & p["_fd"]
-    g = p.groupby("Player").agg(Car=("_car", "sum"), Tgt=("_tgt", "sum"), **{
-        "FD+TD": ("_fd", "sum"), "Expl": ("_expl", "sum"), "RZ": ("_rz", "sum"),
-        "Opp40": ("_o40", "sum"), "Late": ("_late", "sum"), "Late conv": ("_lconv", "sum"),
-        "_epa": ("epa", "sum")})
+    return p
+
+
+_USAGE_AGG = {"Car": ("_car", "sum"), "Tgt": ("_tgt", "sum"), "FD+TD": ("_fd", "sum"),
+              "Expl": ("_expl", "sum"), "RZ": ("_rz", "sum"), "Opp40": ("_o40", "sum"),
+              "Late": ("_late", "sum"), "Late conv": ("_lconv", "sum"), "_epa": ("epa", "sum")}
+_USAGE_COUNTS = ("Car", "Tgt", "FD+TD", "Expl", "RZ", "Opp40", "Late", "Late conv", "Opp")
+
+
+def _usage_rates(g: pd.DataFrame, team_opp, team_tgt) -> pd.DataFrame:
+    """Opp and the rates of `_USAGE_AGG` sums; shares of `team_opp` /
+    `team_tgt` (numbers, or Series aligned with `g`)."""
     g["Opp"] = g["Car"] + g["Tgt"]
-    g["Opp %"] = g["Opp"] / g["Opp"].sum()
-    g["Tgt %"] = g["Tgt"] / g["Tgt"].sum() if g["Tgt"].sum() else np.nan
+    g["Opp %"] = g["Opp"] / team_opp
+    g["Tgt %"] = (g["Tgt"] / team_tgt).where(pd.Series(team_tgt, index=g.index) > 0)
     g["FD+TD %"] = g["FD+TD"] / g["Opp"]
     g["Expl %"] = g["Expl"] / g["Opp"]
     g["EPA/opp"] = g["_epa"] / g["Opp"]
-    g = g.reset_index().sort_values(["Opp", "Tgt"], ascending=False, kind="stable")
-    for c in ("Car", "Tgt", "FD+TD", "Expl", "RZ", "Opp40", "Late", "Late conv", "Opp"):
+    for c in _USAGE_COUNTS:
         g[c] = g[c].astype(int)
+    return g
+
+
+def usage_table(revealed: pd.DataFrame, team: str) -> pd.DataFrame:
+    """Who gets the ball (`USAGE_COLS`): every player of `team` with a carry
+    or a target so far, most opportunities first."""
+    p = _usage_plays(revealed[revealed["posteam"] == team])
+    if p.empty:
+        return pd.DataFrame(columns=USAGE_COLS)
+    g = p.groupby("Player").agg(**_USAGE_AGG)
+    g = _usage_rates(g, g["Car"].sum() + g["Tgt"].sum(), g["Tgt"].sum())
+    g = g.reset_index().sort_values(["Opp", "Tgt"], ascending=False, kind="stable")
     return g[USAGE_COLS].reset_index(drop=True)
+
+
+# The Season stats Players tab's Usage leaderboard: a minimum of
+# opportunities per game, and the rates colored among the qualified.
+USAGE_MIN_PER_GAME = 3
+USAGE_RATE_COLS = ["FD+TD %", "Expl %", "EPA/opp"]
+SEASON_USAGE_COLS = ["Player", "Team", "G", "Opp", "Opp/G", "Opp %", "Car", "Tgt", "Tgt %",
+                     "FD+TD", "FD+TD %", "Expl", "Expl %", "RZ", "Opp40", "Late", "Late conv",
+                     "EPA/opp"]
+
+
+def season_usage(pbp: pd.DataFrame, teams=None) -> pd.DataFrame:
+    """Every ball carrier's and target's usage over `pbp`, one row per
+    player and team (a traded player has one per team): G (games with an
+    opportunity), Opp/G, the `usage_table` columns, shares of his team's
+    over the same plays; as played. Most opportunities first."""
+    p = _usage_plays(pbp)
+    if teams is not None:
+        p = p[p["posteam"].isin(teams)]
+    if p.empty:
+        return pd.DataFrame(columns=SEASON_USAGE_COLS)
+    g = p.groupby(["posteam", "Player"]).agg(G=("game_id", "nunique"), **_USAGE_AGG)
+    team = g.groupby(level="posteam")[["Car", "Tgt"]].transform("sum")
+    g = _usage_rates(g, team["Car"] + team["Tgt"], team["Tgt"])
+    g["Opp/G"] = g["Opp"] / g["G"]
+    g = g.reset_index().rename(columns={"posteam": "Team"})
+    g = g.sort_values(["Opp", "Tgt"], ascending=False, kind="stable", ignore_index=True)
+    return g[SEASON_USAGE_COLS]
+
+
+def team_target_hhi(pbp: pd.DataFrame, teams=None) -> pd.Series:
+    """Each team's target concentration over `pbp` (`share_hhi` of its
+    players' target shares)."""
+    p = _usage_plays(pbp)
+    p = p[p["_tgt"] == 1]
+    if teams is not None:
+        p = p[p["posteam"].isin(teams)]
+    n = p.groupby(["posteam", "Player"]).size()
+    share = n / n.groupby(level="posteam").transform("sum")
+    return (share ** 2).groupby(level="posteam").sum()
 
 
 def share_hhi(shares: pd.Series) -> float:
@@ -2499,16 +2589,20 @@ def team_chart_games(sums: pd.DataFrame, games: pd.DataFrame, team: str,
 SEASON_PER_GAME = {"Plays", "Pass Plays", "Rush Plays", "Rush+Comp", "Pass Yds", "Rush Yds",
                    "Total Yds", "Drives", "Scoring Opps", "Turnovers", "Lost Poss.", "Penalties",
                    "Penalty Yds", "TOP", "Total EPA", "Off. EPA", "ST EPA", "Penalty EPA",
-                   *LINE_COUNT_ROWS}
+                   "M8 Pts", "M8 Margin", "TO Luck", "Luck Pts", *LINE_COUNT_ROWS}
 # Volumes (and the charting's choices): neither good nor bad, so never colored.
 SEASON_VOLUME = {"Games", "Plays", "Pass Plays", "Rush Plays", "Drives", "Dropbacks", "Designed Runs", "Power Runs", "Snaps",
                  *CHART_STYLE}
-SEASON_COLS = ["Games", *TEAM_STAT_ROWS, *LINE_ROWS]
+# The middle eight and turnover luck: a defense has what it allowed in the
+# middle eight, and luck is its team's (in the offense table).
+SEASON_EXTRA_ROWS = ["M8 Pts", "M8 Margin", "M8 EPA/play", "TO Luck", "Luck Pts"]
+SEASON_COLS = ["Games", *TEAM_STAT_ROWS, *LINE_ROWS, *SEASON_EXTRA_ROWS]
 # A defense's own penalties aren't "allowed"; they're in the offense table. Nor
 # are its team's special teams and penalty EPA (net, so the opponents' are
 # the team's the other way), and so neither is Total EPA: Off. EPA is what the
 # defense allowed.
-SEASON_DEFENSE_SKIP = {"Penalties", "Penalty Yds", "Total EPA", "ST EPA", "Penalty EPA"}
+SEASON_DEFENSE_SKIP = {"Penalties", "Penalty Yds", "Total EPA", "ST EPA", "Penalty EPA",
+                       "M8 Margin", "TO Luck", "Luck Pts"}
 
 
 def season_lower_is_better(side: str = "posteam") -> set:
@@ -2521,6 +2615,55 @@ def season_lower_is_better(side: str = "posteam") -> set:
     return (set(SEASON_COLS) | set(CHART_ROWS)) - offense - SEASON_VOLUME
 
 
+def _team_game_extras(pbp: pd.DataFrame) -> pd.DataFrame:
+    """Per (game_id, team), both teams of every game: the middle eight's
+    points for and against (`play_points`: the `_home_pts` / `_away_pts`
+    columns `leagues.season_plays` adds before filtering, else computed),
+    its offense's EPA sum and snaps there and what it allowed, and
+    `_luck`: its turnover luck in the game (`turnover_luck_plays`: the
+    offense's expected less actual turnovers, less the other offense's)."""
+    pts = (pbp[["_home_pts", "_away_pts"]] if "_home_pts" in pbp.columns
+           else play_points(pbp))
+    win = middle8_mask(pbp)
+    games = pbp.groupby("game_id")[["home_team", "away_team"]].first()
+    w = pts[win].groupby(pbp.loc[win, "game_id"]).sum().reindex(games.index, fill_value=0.0)
+    home = pd.DataFrame({"team": games["home_team"], "_m8_for": w["_home_pts"],
+                         "_m8_against": w["_away_pts"]})
+    away = pd.DataFrame({"team": games["away_team"], "_m8_for": w["_away_pts"],
+                         "_m8_against": w["_home_pts"]})
+    out = pd.concat([home, away]).reset_index().set_index(["game_id", "team"])
+    null_pass, null_rush = nullified_snaps(pbp)
+    snap = ((pbp["pass_attempt"] == 1) | (pbp["rush_attempt"] == 1) | null_pass | null_rush) & win
+    m8 = pbp[snap]
+    for side, tag in (("posteam", "_m8"), ("defteam", "_m8_allowed")):
+        g = m8.groupby(["game_id", side])["epa"].agg(["sum", "count"])
+        g.index.names = ["game_id", "team"]
+        out[f"{tag}_epa"] = g["sum"].reindex(out.index).fillna(0.0)
+        out[f"{tag}_snaps"] = g["count"].reindex(out.index).fillna(0.0)
+    lp = turnover_luck_plays(pbp)
+    own = (lp["_exp"] - lp["_act"]).groupby([lp["game_id"], lp["posteam"]]).sum()
+    own.index.names = ["game_id", "team"]
+    theirs = (lp["_exp"] - lp["_act"]).groupby([lp["game_id"], lp["defteam"]]).sum()
+    theirs.index.names = ["game_id", "team"]
+    out["_luck"] = own.reindex(out.index).fillna(0.0) - theirs.reindex(out.index).fillna(0.0)
+    return out
+
+
+def _season_extras(extras: pd.DataFrame, team: str, game_ids, side: str) -> dict:
+    """`SEASON_EXTRA_ROWS` for `team` over `game_ids` (totals: the counts are
+    made per game with the rest of `SEASON_PER_GAME`); for a defense what
+    it allowed in the middle eight."""
+    idx = pd.MultiIndex.from_arrays([list(game_ids), [team] * len(game_ids)])
+    e = extras.reindex(idx).sum()
+    if side == "posteam":
+        return {"M8 Pts": e["_m8_for"], "M8 Margin": e["_m8_for"] - e["_m8_against"],
+                "M8 EPA/play": e["_m8_epa"] / e["_m8_snaps"] if e["_m8_snaps"] else np.nan,
+                "TO Luck": e["_luck"], "Luck Pts": TURNOVER_POINTS * e["_luck"]}
+    return {"M8 Pts": e["_m8_against"],
+            "M8 EPA/play": e["_m8_allowed_epa"] / e["_m8_allowed_snaps"]
+            if e["_m8_allowed_snaps"] else np.nan}
+
+
 def season_team_table(pbp: pd.DataFrame, side: str = "posteam",
                       venue: str | None = None) -> pd.DataFrame:
     """One row per team in `pbp` (a season's plays, or part of one): Games,
@@ -2531,6 +2674,7 @@ def season_team_table(pbp: pd.DataFrame, side: str = "posteam",
     (`_chart_parts`): Under C % and No-huddle % where its text marks the
     formation, the rest with FTN's charting (`with_charting`)."""
     teams = sorted(pbp[side].dropna().unique())
+    extras = _team_game_extras(pbp)
     parts = _chart_parts(pbp)
     chart_cols = list(chart_rates(parts.head(0)).columns)
     rows = {}
@@ -2541,6 +2685,7 @@ def season_team_table(pbp: pd.DataFrame, side: str = "posteam",
             continue
         stats = dict(zip(TEAM_STAT_ROWS, _team_col(plays, team, side)))
         stats.update(_line_stats(mine))
+        stats.update(_season_extras(extras, team, mine["game_id"].unique(), side))
         if chart_cols:
             stats.update(chart_rates(parts.loc[mine.index].sum().to_frame().T).iloc[0].to_dict())
         n = int(mine["game_id"].nunique())
@@ -2646,13 +2791,17 @@ def season_players(pbp: pd.DataFrame, kind: str, drop: frozenset = frozenset(),
 
 
 def season_defenders(pbp: pd.DataFrame, drop: frozenset = frozenset(), teams=None) -> pd.DataFrame:
-    """Every defender's `top_defenders` line over `pbp`, with Team."""
+    """Every defender's `top_defenders` line over `pbp`, with Team and, where
+    the data names tacklers, Tkl % (his share of the team's tackles)."""
     teams = sorted(pbp["defteam"].dropna().unique()) if teams is None else teams
     frames = []
     for team in teams:
         g = top_defenders(pbp, team, SEASON_TABLE_ALL, drop=drop)
         if not g.empty:
             g.insert(1, "Team", team)
+            if "Tackles" in g.columns and g["Tackles"].sum():
+                # His share of the team's tackles (every defender is listed).
+                g.insert(g.columns.get_loc("Tackles") + 1, "Tkl %", g["Tackles"] / g["Tackles"].sum())
             frames.append(g)
     if not frames:
         return pd.DataFrame()
@@ -2704,7 +2853,10 @@ ADJUST_TOL = 1e-9
 # and kickoffs, not its defense). Special teams and penalty EPA aren't in the
 # defense table, so they stay as played too, and Total EPA is then the sum of
 # its adjusted and unadjusted parts (opponent_adjust()).
-SEASON_ADJUST_SKIP = SEASON_VOLUME | {"TOP", "Penalties", "Penalty Yds", "aDoT", "Avg Start"}
+# Luck and the middle eight stay as played: luck is chance by definition, and
+# a few minutes a game is too few plays to adjust.
+SEASON_ADJUST_SKIP = SEASON_VOLUME | {"TOP", "Penalties", "Penalty Yds", "aDoT", "Avg Start",
+                                      *SEASON_EXTRA_ROWS}
 # The team column whose defensive strength adjusts each player rate, and the
 # scale between them (player SR% is in percent, team SR a fraction).
 PLAYER_ADJUST = {"passing": {"SR%": ("Pass SR", 100.0), "EPA/play": ("Pass EPA/play", 1.0)},
@@ -3231,7 +3383,8 @@ def team_season_compare(current: pd.Series, earlier: dict[int, pd.Series | None]
 # (Total EPA is a player's season total; a team's per game comes out muted).
 COMPARE_ABS_FULL = {"EPA/play": 0.15, "CPOE": 4.0, "RYOE/att": 0.5, "Total EPA": 30.0,
                     "FG EPA": 5.0, "Punt EPA": 10.0, "Off. EPA": 6.0, "ST EPA": 2.0,
-                    "Penalty EPA": 2.0}
+                    "Penalty EPA": 2.0, "M8 Pts": 2.0, "M8 Margin": 2.0,
+                    "TO Luck": 0.3, "Luck Pts": 1.5}
 
 
 def compare_strength(stat: str, cur, prev) -> float:

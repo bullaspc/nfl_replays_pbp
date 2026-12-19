@@ -39,7 +39,7 @@ FORMAT = 1
 # What a selection's zip holds: its DataFrames by `_season_tables()` key,
 # and the scalars beside them in meta.json.
 TABLE_KEYS = ("offense", "defense", "passing", "rushing", "receiving", "defenders",
-              "kicking", "punting", "situational_team", "situational_defense")
+              "kicking", "punting", "usage", "situational_team", "situational_defense")
 PARTS = {"Regular season": "reg", "Both": "both", "Postseason": "post"}
 
 
