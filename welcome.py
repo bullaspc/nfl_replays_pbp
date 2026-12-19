@@ -27,7 +27,7 @@ import scoreboard
 import spoilers
 
 COOKIE = "replay_welcomed"
-COOKIE_DAYS = 365
+COOKIE_DAYS = 1  # the welcome shows again a day later
 
 MODES = {
     "replay": ("🙈 Replay a game spoiler-free",
@@ -196,8 +196,9 @@ def show(url: dict, season: int) -> None:
 
 
 def remember() -> None:
-    """Tell the browser the welcome has been seen, so a later visit with a
-    bare link skips it (read back through `st.context.cookies`)."""
+    """Tell the browser the welcome has been seen, so a visit with a bare
+    link within `COOKIE_DAYS` skips it (read back through
+    `st.context.cookies`); after that it shows again."""
     st.html(f"""<script>
 document.cookie = "{COOKIE}=1; max-age={COOKIE_DAYS * 86400}; path=/; SameSite=Lax";
 </script>""", unsafe_allow_javascript=True)
