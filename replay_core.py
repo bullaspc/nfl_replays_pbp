@@ -4672,8 +4672,8 @@ def fourth_situations(pbp: pd.DataFrame) -> pd.DataFrame:
     wiped out by a penalty. Columns: the model's state (`posteam`, `home`,
     `qtr`, half and game seconds left, `score_differential`, `ydstogo`,
     `yardline_100`, both timeouts, `receive_2h_ko`, `season`, `roof`,
-    `spread_line`) plus `choice` (Go / FG / Punt) and the row's index in `pbp`
-    as `row`."""
+    `spread_line`) plus `choice` (Go / FG / Punt), the row's index in `pbp`
+    as `row`, and `week` / `postseason` where `pbp` has them."""
     df = pbp.reset_index(drop=True)
     kind = df["play_type"].map({"pass": "Go", "run": "Go", "field_goal": "FG", "punt": "Punt"})
     no_play = df["desc"].astype(str).str.contains(r"\bNo Play\b", case=False, regex=True)
@@ -4703,6 +4703,8 @@ def fourth_situations(pbp: pd.DataFrame) -> pd.DataFrame:
         "defteam_timeouts_remaining": np.where(is_home, at, ht).astype(float),
         "receive_2h_ko": ((d["qtr"] <= 2) & (d["posteam"] == first_def[keep])).astype(float).to_numpy(),
         "season": d["season"].astype(float).to_numpy() if "season" in d.columns else np.nan,
+        "week": d["week"].astype(float).to_numpy() if "week" in d.columns else np.nan,
+        "postseason": d["postseason"].astype(bool).to_numpy() if "postseason" in d.columns else False,
         "roof": d["roof"].to_numpy() if "roof" in d.columns else None,
         "spread_line": (d["spread_line"].astype(float).to_numpy()
                         if "spread_line" in d.columns else np.nan),
