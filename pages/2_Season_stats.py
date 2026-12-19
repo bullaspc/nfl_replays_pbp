@@ -542,7 +542,7 @@ with tab_team:
                  ("Tendencies", "ss-tendencies")]
                 + ([("Charting", "ss-charting")] if team_charting else [])
                 + [("Leaders", "ss-leaders")]
-                + ([("4th downs", "ss-fourth")] if CAN_COMPARE else [])
+                + ([("4th downs", "ss-fourth")] if league.fourth_notes() else [])
                 + [("Snaps", "ss-snaps")]
                 + ([("Injuries", "ss-injuries")] if league.availability(season).source else []))
     st.subheader(f"{team_name} · {ranked_teams.get(team, '')}".rstrip(" ·"), anchor="ss-season")
@@ -783,16 +783,20 @@ with tab_team:
     if draft_board:
         st.caption(f"{draft_note(season)}.")
 
-    # 4th downs: each call against nflfastR's win probability after going,
-    # kicking and punting (replay_core.fourth_down_wp), NFL only.
-    if CAN_COMPARE:
+    # 4th downs: each call against the league's win probability after going,
+    # kicking and punting (replay_core.fourth_down_wp; nflfastR's for the NFL,
+    # cfb_models for college).
+    notes4 = league.fourth_notes()
+    if notes4:
         st.markdown("<span id='ss-fourth'></span>**4th-down decisions**", unsafe_allow_html=True)
         calls4 = leagues.season_fourth_downs(league, season, stamp, weeks, part)
         if VENUES[venue] and not calls4.empty:
             home_games = calls4["home"] == 1
             calls4 = calls4[(home_games if VENUES[venue] == "home_team" else ~home_games)
                             | (calls4["posteam"] != team)]
+        # Places and Every team among the ranked teams (college: FBS, not its FCS opponents).
         summary4 = fourth_down_summary(calls4)
+        summary4 = summary4[summary4.index.isin(ranked_teams.index)] if not summary4.empty else summary4
         if team not in summary4.index:
             st.caption("No 4th downs in this selection, or the win probability model isn't available.")
         else:
@@ -808,7 +812,7 @@ with tab_team:
                        f"{int(r4['Should go'])} times {team_name} kicked or punted where going for it "
                        f"was worth {FOURTH_TOSS_UP * 100:.0f}+ WP point more.")
             mine = calls4[calls4["posteam"] == team].sort_values("lost", ascending=False)
-            cm = leagues.coach_model()
+            cm = league.coach_model()
             if cm is not None and "coach" in mine.columns:
                 for name, n in mine["coach"].value_counts().items():
                     lean = cm["coaches"].get(name)
@@ -830,8 +834,8 @@ with tab_team:
                 if shown.empty:
                     st.caption("None: every call was the model's best or within a point of it.")
                 else:
-                    weeks_of = calls4.loc[off.index, "game_id"].str.split("_").str[1].astype(int)
-                    shown.insert(0, "Wk", weeks_of.to_numpy())
+                    shown.insert(0, "Wk", [f"{int(w)}" + (" (post)" if p else "") if pd.notna(w) else ""
+                                           for w, p in zip(off["week"], off["postseason"])])
                     stat_table(style_fourth_downs(shown), hide_index=True)
             with st.expander("Every team", expanded=False, key="_ss_exp_fourth_league"):
                 stat_table(style_fourth_summary(summary4.rename(index=_nm)))
@@ -848,8 +852,8 @@ with tab_team:
                                "the leans, the choice (go, kick, punt) is predicted better in seasons left out "
                                "of the fit (log loss 0.299 → 0.295, tools/build_coach_table.py).")
             st.caption("Each 4th down in regulation, graded by the offense's win probability after going "
-                       "for it, kicking or punting (nflfastR's WP model; conversion rates by distance from "
-                       "NFL 2019–2025): Model go % is how often going was the best option, WP lost the "
+                       f"for it, kicking or punting ({notes4['wp']}; conversion rates by distance from "
+                       f"{notes4['downs']}): Model go % is how often going was the best option, WP lost the "
                        "win probability points the calls gave up, summed. Whole games: the selection's "
                        "weeks and venue apply, the situation filters don't. Details in Methodology.")
 
@@ -1325,7 +1329,7 @@ player with only a few plays in a cell can land past what the stat can be (a suc
 0% or above 100%, fewer than 0 turnovers a game, more rushes and completions than plays, fewer QB
 hits than sacks): such a value is shown at the nearest one it can take.
 
-**4th-down decisions** (Team tab, NFL). Every 4th down in regulation (a pass, run, punt or field goal try; fakes count as going for it) is graded by the offense's win probability after each option, from nflfastR's WP model: going for it is the chance of converting at that distance (3rd and 4th downs, NFL 2019–2025, `models/fourth_down.csv`) times the WP of a first down past the marker by the average extra yards (or a touchdown), plus the WP of the other team's ball at the spot; the field goal is nflfastR's make rate, a miss giving the ball at the spot of the kick (or the 20); the punt is the average spot the other team starts from after a punt from there. No field goal option past the opponent's {FOURTH_FG_MAX}, no punt inside its {FOURTH_PUNT_MIN}; each option takes {FOURTH_PLAY_SECS} seconds off the clock. WP lost is the best option less the one chosen; a call within {FOURTH_TOSS_UP * 100:.0f} WP point of the best is close. In 2025 the chosen option's WP was within 0.3 points of nflverse's after the play, on average, for every choice (`tools/validate_fourth_downs.py`).
+**4th-down decisions** (Team tab). Every 4th down in regulation (a pass, run, punt or field goal try; fakes count as going for it) is graded by the offense's win probability after each option, from nflfastR's WP model: going for it is the chance of converting at that distance (3rd and 4th downs, NFL 2019–2025, `models/fourth_down.csv`) times the WP of a first down past the marker by the average extra yards (or a touchdown), plus the WP of the other team's ball at the spot; the field goal is nflfastR's make rate, a miss giving the ball at the spot of the kick (or the 20); the punt is the average spot the other team starts from after a punt from there. No field goal option past the opponent's {FOURTH_FG_MAX}, no punt inside its {FOURTH_PUNT_MIN}; each option takes {FOURTH_PLAY_SECS} seconds off the clock. WP lost is the best option less the one chosen; a call within {FOURTH_TOSS_UP * 100:.0f} WP point of the best is close. In 2025 the chosen option's WP was within 0.3 points of nflverse's after the play, on average, for every choice (`tools/validate_fourth_downs.py`). College uses the model behind the published college win probability (sportsdataverse's, with the pregame spread), college conversion rates and punt spots (2023–2025, `models/fourth_down_cfb.csv`), FBS field goals' make rate, and a miss gives the ball back at the line of scrimmage, as college rules have it; in 2025 the chosen option's WP was within 0.5 points of the published win probability after the play, for every choice. College has no coach profiles.
 
 **Snap counts and injury reports** (Team tab, NFL). Snap counts are PFR's, per player and game:
 a player's share is his snaps over the team's snaps in the selected games, counted per phase
