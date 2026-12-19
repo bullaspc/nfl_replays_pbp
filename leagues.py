@@ -161,6 +161,10 @@ class League:
         in that season and roof; None if the league has no model."""
         return None
 
+    def fg_note(self) -> str:
+        """Where fg_curve()'s make rates come from, for Game management's caption."""
+        return ""
+
     def fourth_down_wp(self, sits: pd.DataFrame) -> pd.DataFrame | None:
         """`core.fourth_down_wp()` on `core.fourth_situations()` rows: the
         offense's win probability after going, kicking and punting; None if
@@ -330,6 +334,20 @@ def fourth_choice_model(league_key: str) -> dict | None:
     (tools/build_fourth_choice.py; college), or None."""
     try:
         return json.loads(FOURTH_CHOICE.read_text()).get(league_key)
+    except (OSError, ValueError):
+        return None
+
+
+CFB_FG_TABLE = Path(__file__).parent / "models" / "fg_prob_cfb.json"
+
+
+@st.cache_resource
+def cfb_fg_model() -> dict | None:
+    """College field goals' make rate by spot, `prob` for yardline_100 1..99
+    (tools/build_cfb_fg_table.py), or None."""
+    try:
+        model = json.loads(CFB_FG_TABLE.read_text())
+        return model if len(model.get("prob", ())) == 99 else None
     except (OSError, ValueError):
         return None
 
@@ -1014,6 +1032,9 @@ class NFLLeague(League):
             return None
         return nflfastr_models.fg_make_prob(season, roof, np.arange(1, 100), fg_table)
 
+    def fg_note(self) -> str:
+        return "nflfastR's make rate by spot, kicking era and roof"
+
     def fourth_down_wp(self, sits: pd.DataFrame) -> pd.DataFrame | None:
         models, fg_table, _ = load_nflfastr_models()
         table = fourth_down_table()
@@ -1312,6 +1333,17 @@ class CollegeLeague(League):
 
     def missing_stats(self, pbp: pd.DataFrame) -> frozenset:
         return cfb_feed.missing_leader_stats(pbp)
+
+    def fg_curve(self, season: int, roof) -> np.ndarray | None:
+        # One curve for every season and roof: the feed has no roof, and the
+        # make rate moved little from season to season.
+        model = cfb_fg_model()
+        return None if model is None else np.asarray(model["prob"], dtype=float)
+
+    def fg_note(self) -> str:
+        model = cfb_fg_model()
+        first, last = model["seasons"] if model else ("", "")
+        return f"How often FBS field goals from this spot were good ({first}–{last})"
 
     def class_years(self, season: int, stamp: str) -> dict[tuple[str, str], str]:
         return load_cfb_class_years(season, stamp)

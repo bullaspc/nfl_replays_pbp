@@ -1088,7 +1088,7 @@ if _area == "Game":
                                      f"({_spot + 17} yd, {_yl - _spot} more yard{'s' if _yl - _spot > 1 else ''})")
                 st.markdown(f"Field goal from here: **{_yl + 17} yards, good {_fg_now:.0%}**"
                             + (" · " + " · ".join(_lvls) if _lvls else ""))
-                st.caption("nflfastR's make rate by spot, kicking era and roof; a try's length is the spot "
+                st.caption(f"{league.fg_note()}; a try's length is the spot "
                            "+ 17 (the 10-yard end zone and the hold 7 yards back). ✓ = already there.")
 
         # The call teams make here: a trailing offense throws more, the later it gets.
