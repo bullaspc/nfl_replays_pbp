@@ -46,7 +46,11 @@ from replay_core import (
     coach_picks, coach_pick_label,
     MIX_BOUNDS, MIX_PREDICTABILITY, MIX_PRIOR_PLAYS, MIX_EVEN_Z, MIX_OPEN_WP, MIX_DECIDED_WP, play_mix, play_mix_summary,
     TEAM_STAT_GROUPS, SCORING_OPP_YDS, OPPORTUNITY_RUN_YDS,
+    MIDDLE8_SECS, middle8_status, middle8_table, turnover_luck, FUMBLE_RECOVERY_RATE,
+    INT_PER_PASS_DEFENSED, TURNOVER_POINTS, usage_table, defense_usage_table, share_hhi,
+    USAGE_GLOSSARY,
 )
+from views import style_middle8_table, style_luck_table, style_usage_table
 from views import (draft_note, 
     MATCHUP_TINTS, build_plays_df, call_bar_html, drive_field_figure, hex_or_none, keep_screen_awake,
     mobile_css, momentum_figure, pass_tendency_figure, plays_table, run_tendency_figure, scoreboard_html, smap, style_drive_chart,
@@ -1700,6 +1704,33 @@ elif _area == "Teams":
                    "Penalty EPA (other accepted flags that wiped a play out); special teams and "
                    "penalties are net, what one team gains the other loses · EPA is green above 0, "
                    "red below · Flow → Total EPA draws them over the game")
+        _mc, _lc = st.columns(2)
+        with _mc:
+            st.markdown("**Middle 8**")
+            _m8 = middle8_status(revealed)
+            if _m8 == "before":
+                st.caption(f"Not reached yet: the last {MIDDLE8_SECS // 60}:00 of the 1st half "
+                           f"and the first {MIDDLE8_SECS // 60}:00 of the 2nd.")
+            else:
+                stat_table(style_middle8_table(middle8_table(revealed, home, away)))
+                st.caption(f"The last {MIDDLE8_SECS // 60}:00 of the 1st half and the first "
+                           f"{MIDDLE8_SECS // 60}:00 of the 2nd, where a score before the half and "
+                           "the 2nd half's first drive can make two in a row · Points scored any "
+                           "way · Drives with a snap in it · Plays, EPA/play, SR, Yds/Play: its "
+                           "passes and runs" + (" · still going" if _m8 == "in" else ""))
+        with _lc:
+            st.markdown("**Turnover luck**")
+            _luck, _luck_ints = turnover_luck(revealed, home, away)
+            stat_table(style_luck_table(_luck))
+            st.caption(f"Expected turnovers: {FUMBLE_RECOVERY_RATE:.0%} of an offense's fumbles "
+                       "(recovering one is about a coin flip)"
+                       + (f" + {INT_PER_PASS_DEFENSED:.0%} of the passes defensed against it "
+                          "(interceptions + breakups)" if _luck_ints else
+                          " + its interceptions as thrown (this game's data names no pass "
+                          "breakups)")
+                       + f" · Luck (TO): the turnover margin less the expected one, green = "
+                       f"luckier · Luck (pts): × {TURNOVER_POINTS:g} points a turnover · "
+                       "scrimmage plays only")
     with _tt[1]:
         st.caption(f"Colors show percentile vs {league.baseline_label} · green = top · red = bottom · "
                    "CPOE and RYOE as in Team stats")
@@ -1887,6 +1918,32 @@ elif _area == "Players":
                "Punt EPA: expected points his tries or punts added · Avg / Net: gross and net yards "
                "per punt (net takes off the return and 20 a touchback) · In20: punts that left the "
                "receiver inside his 20 · TB: touchbacks.")
+    st.subheader("Usage")
+    _tackles = "Tackles" not in missing_stats
+    for col, team in zip(st.columns(2), (away, home)):
+        with col:
+            st.markdown(f"**{team}**")
+            _use = usage_table(revealed, team)
+            if _use.empty:
+                st.caption("No carries or targets yet")
+            else:
+                stat_table(style_usage_table(with_draft(with_class_year(
+                    _use, class_years, team), draft_board, team)), hide_index=True)
+                st.caption(f"Concentration (HHI): targets {share_hhi(_use['Tgt %']):.2f} · "
+                           f"opportunities {share_hhi(_use['Opp %']):.2f}")
+            if _tackles:
+                _duse = defense_usage_table(revealed, team)
+                st.caption("Tackles")
+                if _duse.empty:
+                    st.caption("None yet")
+                else:
+                    stat_table(style_usage_table(with_draft(with_class_year(
+                        _duse, class_years, team), draft_board, team)), hide_index=True)
+    st.caption(" · ".join(f"{k}: {v}" for k, v in USAGE_GLOSSARY.items())
+               + " · HHI: the sum of the squared shares, 1 = one player got them all, 0.20 = "
+               "five evenly"
+               + (" · Tkl: solo + assists on scrimmage plays, each assist a full tackle; "
+                  "Share: his part of the team's" if _tackles else ""))
     # Each offense against the other's defense as they stood going into the
     # game (NFL 2025 on): the last depth chart dated before game day, the
     # week's injury report, snap shares from the teams' earlier games and last

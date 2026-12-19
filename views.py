@@ -298,6 +298,83 @@ def style_kick_log(df: pd.DataFrame):
 
 _GOOD = "background-color: #d4edda; color: #155724"
 _BAD = "background-color: #f8d7da; color: #721c24"
+
+
+
+def _sign_tint(v) -> str:
+    """Green above 0, red below: EPA and luck, which have a natural zero."""
+    if pd.isna(v) or v == 0:
+        return ""
+    return _GOOD if v > 0 else _BAD
+
+
+def _centered(styled):
+    return (styled.set_properties(**{"text-align": "center"})
+            .set_table_styles([{"selector": "th", "props": [("text-align", "center"),
+                                                            ("font-weight", "bold")]}]))
+
+
+_MIDDLE8_FORMATS = {"EPA/play": "{:+.2f}", "SR": "{:.1%}", "Yds/Play": "{:.1f}"}
+
+
+def style_middle8_table(df: pd.DataFrame):
+    """replay_core.middle8_table(): counts whole, EPA/play green or red by
+    its sign (a few plays: no percentile)."""
+    styled = df.style
+    for row in df.index:
+        styled = styled.format(_MIDDLE8_FORMATS.get(row, "{:.0f}"),
+                               subset=pd.IndexSlice[row, :], na_rep="—")
+    styled = smap(styled, _sign_tint, subset=pd.IndexSlice["EPA/play", :])
+    return _centered(styled)
+
+
+_LUCK_FORMATS = {"Exp. lost": "{:.1f}", "Exp. INTs": "{:.2f}", "Exp. turnovers": "{:.2f}",
+                 "Luck (TO)": "{:+.2f}", "Luck (pts)": "{:+.1f}"}
+
+
+def style_luck_table(df: pd.DataFrame):
+    """replay_core.turnover_luck(): counts whole, expected ones with
+    decimals, the luck rows green for the luckier team."""
+    styled = df.style
+    for row in df.index:
+        styled = styled.format(_LUCK_FORMATS.get(row, "{:.0f}"),
+                               subset=pd.IndexSlice[row, :], na_rep="—")
+    styled = smap(styled, _sign_tint, subset=pd.IndexSlice[["Luck (TO)", "Luck (pts)"], :])
+    return _centered(styled)
+
+
+_SHARE_BAR = "rgba(43, 181, 148, 0.35)"  # the theme's teal (#2bb594), faint: reads on light and dark
+
+
+def _share_bars(col: pd.Series) -> list[str]:
+    """Each share as a bar filling the cell from the left, the column's top
+    one full (a tackler's 16% would barely show against 100%)."""
+    top = pd.to_numeric(col, errors="coerce").max()
+    out = []
+    for v in col:
+        if pd.isna(v) or not top or top <= 0:
+            out.append("")
+            continue
+        w = max(0.0, min(1.0, float(v) / top)) * 100
+        out.append(f"background: linear-gradient(90deg, {_SHARE_BAR} {w:.0f}%, transparent {w:.0f}%)")
+    return out
+
+
+_USAGE_FORMATS = {"Opp %": "{:.0%}", "Tgt %": "{:.0%}", "FD+TD %": "{:.0%}", "Expl %": "{:.0%}",
+                  "EPA/opp": "{:+.2f}", "Share": "{:.0%}"}
+
+
+def style_usage_table(df: pd.DataFrame):
+    """replay_core.usage_table() / defense_usage_table(): shares drawn as
+    bars against the column's largest, EPA/opp green or red by its sign."""
+    styled = df.style.format({c: f for c, f in _USAGE_FORMATS.items() if c in df.columns},
+                             na_rep="—")
+    bars = [c for c in ("Opp %", "Tgt %", "Share") if c in df.columns]
+    if bars:
+        styled = styled.apply(_share_bars, subset=bars)
+    if "EPA/opp" in df.columns:
+        styled = smap(styled, _sign_tint, subset=["EPA/opp"])
+    return styled
 _CLOSE = "background-color: #fff3cd; color: #856404"
 
 

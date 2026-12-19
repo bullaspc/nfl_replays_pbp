@@ -1211,6 +1211,10 @@ def to_pbp(raw: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
     out["rush_touchdown"] = (_b(df["rush_td"]) & live).astype(float)
     out["safety"] = _b(df["safety"]).astype(float)
     out["fumble_lost"] = (_b(df["fumble_lost"]) & live).astype(float)
+    # Any fumble, lost or not (nflfastR's `fumble`, for turnover luck): the
+    # feed flags only lost ones, the text names every one.
+    out["fumble"] = ((text.str.contains("fumble", case=False, regex=False)
+                      | _b(df["fumble_lost"])) & live).astype(float)
     out["field_goal_result"] = df["field_goal_result"].where(play_type == "field_goal")
     out["extra_point_result"] = None
     out["two_point_conv_result"] = None

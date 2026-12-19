@@ -31,7 +31,7 @@ PBP_COLS = [
     "passer_player_id", "rusher_player_id", "receiver_player_id",
     "passing_yards", "rushing_yards", "receiving_yards", "yards_after_catch",
     "pass_touchdown", "rush_touchdown",
-    "interception", "fumble_lost", "sack", "qb_hit",
+    "interception", "fumble", "fumble_lost", "sack", "qb_hit",
     "complete_pass", "pass_attempt", "rush_attempt", "qb_kneel", "qb_spike",
     "first_down",
     "air_yards",
@@ -1697,6 +1697,212 @@ def top_defenders(revealed: pd.DataFrame, team: str, n: int = 5,
     )
     g = g.drop(columns=[c for c in drop if c in g.columns])
     return g.sort_values("_sort", ascending=False).drop(columns=["_sort"]).head(n)
+
+
+# ---------- Middle 8 ----------
+# Bill Connelly's middle eight: the last four minutes of the 1st half and the
+# first four of the 2nd, where a score before the half and the 2nd half's
+# opening possession can make for two scores in a row.
+MIDDLE8_SECS = 240
+MIDDLE8_ROWS = ["Points", "Drives", "Plays", "EPA/play", "SR", "Yds/Play", "Turnovers"]
+
+
+def middle8_mask(df: pd.DataFrame) -> pd.Series:
+    """The rows in the middle eight, by the clock before the play: the 2nd
+    quarter's last `MIDDLE8_SECS` and the 3rd's first."""
+    gsr = pd.to_numeric(df["game_seconds_remaining"], errors="coerce")
+    q = df["qtr"]
+    return (((q == 2) & (gsr <= 1800 + MIDDLE8_SECS))
+            | ((q == 3) & (gsr >= 1800 - MIDDLE8_SECS))).fillna(False)
+
+
+def middle8_status(revealed: pd.DataFrame) -> str:
+    """Where the cursor is against the window: "before", "in" or "after"."""
+    if revealed.empty:
+        return "before"
+    last = revealed.iloc[-1]
+    gsr, q = last.get("game_seconds_remaining"), last.get("qtr")
+    if pd.isna(q) or q < 2 or (q == 2 and pd.notna(gsr) and gsr > 1800 + MIDDLE8_SECS):
+        return "before"
+    if q > 3 or (q == 3 and pd.notna(gsr) and gsr < 1800 - MIDDLE8_SECS):
+        return "after"
+    return "in"
+
+
+def middle8_table(revealed: pd.DataFrame, home: str, away: str) -> pd.DataFrame:
+    """Each team's middle eight (`MIDDLE8_ROWS` × [away, home]): points scored
+    in it (any way, from the score after each play less the one before),
+    drives with a snap in it, and its passes and runs: plays, EPA/play and
+    SR (snaps a penalty wiped out included, as Team stats counts them),
+    yards per play, turnovers (interceptions and lost fumbles)."""
+    win = middle8_mask(revealed)
+    scores = revealed[["total_home_score", "total_away_score"]].apply(
+        pd.to_numeric, errors="coerce").ffill().fillna(0)
+    gained = scores.diff().fillna(scores).clip(lower=0)[win]
+    null_pass, null_rush = nullified_snaps(revealed)
+    snap = ((revealed["pass_attempt"] == 1) | (revealed["rush_attempt"] == 1)
+            | null_pass | null_rush) & win
+    real = ((revealed["pass_attempt"] == 1) | (revealed["rush_attempt"] == 1)) & win \
+        & ~(null_pass | null_rush)
+    out = {}
+    for team, col in ((away, "total_away_score"), (home, "total_home_score")):
+        off = revealed["posteam"] == team
+        s, r = revealed[snap & off], revealed[real & off]
+        yds = (r["passing_yards"].fillna(0) + r["rushing_yards"].fillna(0)
+               + r["yards_gained"].where(r["sack"] == 1, 0).fillna(0)).sum()
+        out[team] = {
+            "Points": float(gained[col].sum()),
+            "Drives": float(_drive_keys(revealed[win & off & (revealed["down"].notna())]).nunique()),
+            "Plays": float(len(r)),
+            "EPA/play": s["epa"].mean() if len(s) else np.nan,
+            "SR": (s["epa"].fillna(0) > 0).mean() if len(s) else np.nan,
+            "Yds/Play": yds / len(r) if len(r) else np.nan,
+            "Turnovers": float(r["interception"].fillna(0).sum() + r["fumble_lost"].fillna(0).sum()),
+        }
+    return pd.DataFrame(out).loc[MIDDLE8_ROWS]
+
+
+# ---------- Turnover luck ----------
+# Bill Connelly's: a fumble is about a coin flip to recover, and a set share
+# of passes defensed (interceptions plus breakups) are interceptions, so a
+# team's expected turnovers are half its fumbles plus that share of the
+# passes defensed against it; each turnover is worth about 5 points. His
+# share is 22% (older college data); in this app's data it's 19%: NFL
+# 2021-2025 0.17-0.20 (nflverse names more breakups), FBS 2025 0.19 (games
+# whose text names them), and 47% (NFL) / 52% (FBS) of fumbles were lost.
+FUMBLE_RECOVERY_RATE = 0.5
+INT_PER_PASS_DEFENSED = 0.19
+TURNOVER_POINTS = 5.0
+LUCK_ROWS = ["Fumbles", "Lost", "Exp. lost", "Passes defensed", "INTs", "Exp. INTs",
+             "Turnovers", "Exp. turnovers", "Luck (TO)", "Luck (pts)"]
+
+
+def turnover_luck(revealed: pd.DataFrame, home: str, away: str) -> tuple[pd.DataFrame, bool]:
+    """Each offense's turnovers against the expected (`LUCK_ROWS` × [away,
+    home]) over its scrimmage plays (passes, runs and sacks, not wiped out):
+    Fumbles (its own, lost or not; nflfastR's `fumble`), Exp. lost (half of
+    them), Passes defensed (its interceptions thrown plus passes the data
+    names a defender breaking up), Exp. INTs (`INT_PER_PASS_DEFENSED` of them). Luck (TO) is the
+    team's turnover margin less the expected one (positive: luckier), and
+    Luck (pts) that × `TURNOVER_POINTS`; the two teams' add to 0. Returns
+    the table and whether the interceptions part counts: data that names no
+    pass defenders (older college text) would make every interception bad
+    luck, so there Exp. INTs is the INTs thrown."""
+    t = revealed[((revealed["pass_attempt"] == 1) | (revealed["rush_attempt"] == 1))
+                 & (revealed["play_type"] != "no_play")]
+    pd_col = "pass_defense_1_player_name"
+    ints = t["interception"].fillna(0) == 1
+    has_pd = pd_col in t.columns and (t[pd_col].notna().any() or not ints.any())
+    lost = t["fumble_lost"].fillna(0) == 1
+    fum = (t["fumble"].fillna(0) == 1) | lost if "fumble" in t.columns else lost
+    defensed = ints | (t[pd_col].notna() & (t["pass_attempt"] == 1)) if has_pd else ints
+    rows = {}
+    for team in (away, home):
+        o = t["posteam"] == team
+        n_int = float(ints[o].sum())
+        f = {"Fumbles": float(fum[o].sum()), "Lost": float(lost[o].sum()),
+             "Passes defensed": float(defensed[o].sum()), "INTs": n_int}
+        f["Exp. lost"] = FUMBLE_RECOVERY_RATE * f["Fumbles"]
+        f["Exp. INTs"] = INT_PER_PASS_DEFENSED * f["Passes defensed"] if has_pd else n_int
+        f["Turnovers"] = f["Lost"] + f["INTs"]
+        f["Exp. turnovers"] = f["Exp. lost"] + f["Exp. INTs"]
+        rows[team] = f
+    for team, opp in ((away, home), (home, away)):
+        # Fewer turnovers than expected, and the other offense more: luckier.
+        own = rows[team]["Exp. turnovers"] - rows[team]["Turnovers"]
+        theirs = rows[opp]["Exp. turnovers"] - rows[opp]["Turnovers"]
+        rows[team]["Luck (TO)"] = own - theirs
+        rows[team]["Luck (pts)"] = TURNOVER_POINTS * (own - theirs)
+    return pd.DataFrame(rows).loc[LUCK_ROWS], has_pd
+
+
+# ---------- Usage ----------
+USAGE_COLS = ["Player", "Opp", "Opp %", "Car", "Tgt", "Tgt %", "FD+TD", "FD+TD %",
+              "Expl", "Expl %", "RZ", "Opp40", "Late", "Late conv", "EPA/opp"]
+USAGE_GLOSSARY = {
+    "Opp": "opportunities: carries + targets", "Opp %": "his share of the team's opportunities",
+    "Car": "carries (no kneels)", "Tgt": "targets", "Tgt %": "his share of the team's targets",
+    "FD+TD": "first downs or touchdowns on his carries and catches",
+    "FD+TD %": "FD+TD per opportunity",
+    "Expl": f"explosive plays: runs of {EXPLOSIVE_RUN_YDS}+ yards, catches of {EXPLOSIVE_PASS_YDS}+",
+    "Expl %": "explosive plays per opportunity",
+    "RZ": "opportunities at or inside the opponent's 20",
+    "Opp40": f"opportunities at or inside the opponent's {SCORING_OPP_YDS}",
+    "Late": "opportunities on 3rd and 4th down", "Late conv": "of those, first downs or touchdowns",
+    "EPA/opp": "EPA per opportunity",
+}
+DEF_USAGE_COLS = ["Player", "Tkl", "Solo", "Ast", "Share"]
+
+
+def usage_table(revealed: pd.DataFrame, team: str) -> pd.DataFrame:
+    """Who gets the ball (`USAGE_COLS`): every player of `team` with a carry
+    or a target so far (real plays: one a penalty wiped out was never his),
+    most opportunities first."""
+    td = revealed[(revealed["posteam"] == team) & (revealed["play_type"] != "no_play")]
+    no_spike = td["qb_spike"].fillna(0) == 0
+    car = td[(td["rush_attempt"] == 1) & (td["qb_kneel"].fillna(0) == 0)
+             & td["rusher_player_name"].notna()]
+    tgt = td[(td["pass_attempt"] == 1) & no_spike & td["receiver_player_name"].notna()
+             & (td["sack"].fillna(0) == 0)]
+    if car.empty and tgt.empty:
+        return pd.DataFrame(columns=USAGE_COLS)
+    car = car.assign(Player=car["rusher_player_name"], _car=1, _tgt=0,
+                     _expl=car["rushing_yards"].fillna(0) >= EXPLOSIVE_RUN_YDS)
+    tgt = tgt.assign(Player=tgt["receiver_player_name"], _car=0, _tgt=1,
+                     _expl=(tgt["complete_pass"].fillna(0) == 1)
+                     & (tgt["receiving_yards"].fillna(0) >= EXPLOSIVE_PASS_YDS))
+    p = pd.concat([car, tgt])
+    p["_fd"] = (p["first_down"].fillna(0) == 1) | (p["touchdown"].fillna(0) == 1)
+    p["_rz"] = p["yardline_100"] <= 20
+    p["_o40"] = p["yardline_100"] <= SCORING_OPP_YDS
+    p["_late"] = p["down"].isin([3, 4])
+    p["_lconv"] = p["_late"] & p["_fd"]
+    g = p.groupby("Player").agg(Car=("_car", "sum"), Tgt=("_tgt", "sum"), **{
+        "FD+TD": ("_fd", "sum"), "Expl": ("_expl", "sum"), "RZ": ("_rz", "sum"),
+        "Opp40": ("_o40", "sum"), "Late": ("_late", "sum"), "Late conv": ("_lconv", "sum"),
+        "_epa": ("epa", "sum")})
+    g["Opp"] = g["Car"] + g["Tgt"]
+    g["Opp %"] = g["Opp"] / g["Opp"].sum()
+    g["Tgt %"] = g["Tgt"] / g["Tgt"].sum() if g["Tgt"].sum() else np.nan
+    g["FD+TD %"] = g["FD+TD"] / g["Opp"]
+    g["Expl %"] = g["Expl"] / g["Opp"]
+    g["EPA/opp"] = g["_epa"] / g["Opp"]
+    g = g.reset_index().sort_values(["Opp", "Tgt"], ascending=False, kind="stable")
+    for c in ("Car", "Tgt", "FD+TD", "Expl", "RZ", "Opp40", "Late", "Late conv", "Opp"):
+        g[c] = g[c].astype(int)
+    return g[USAGE_COLS].reset_index(drop=True)
+
+
+def share_hhi(shares: pd.Series) -> float:
+    """Herfindahl index of shares (0–1): the sum of their squares. 1 = one
+    player got them all, 0.2 = five players evenly."""
+    s = pd.to_numeric(shares, errors="coerce").dropna()
+    return float((s ** 2).sum()) if len(s) else float("nan")
+
+
+def defense_usage_table(revealed: pd.DataFrame, team: str) -> pd.DataFrame:
+    """Who makes the tackles (`DEF_USAGE_COLS`): every defender of `team`
+    with a tackle on a scrimmage play so far, Tkl = solo + assists (each
+    assist a full tackle, as `top_defenders` counts them), Share his part of
+    the team's tackles, most first."""
+    td = revealed[(revealed["defteam"] == team)
+                  & ~revealed["play_type"].isin({*SPECIAL_TEAMS_PLAYS, "no_play"})]
+
+    def _count(cols):
+        vals = [td[c].dropna() for c in cols if c in td.columns]
+        return pd.concat(vals).value_counts() if vals else pd.Series(dtype=float)
+
+    solo = _count(["solo_tackle_1_player_name", "solo_tackle_2_player_name"])
+    ast = _count([f"assist_tackle_{i}_player_name" for i in range(1, 5)])
+    g = pd.concat([solo.rename("Solo"), ast.rename("Ast")], axis=1).fillna(0)
+    if g.empty:
+        return pd.DataFrame(columns=DEF_USAGE_COLS)
+    g["Tkl"] = g["Solo"] + g["Ast"]
+    g["Share"] = g["Tkl"] / g["Tkl"].sum()
+    g = g.astype({"Solo": int, "Ast": int, "Tkl": int})
+    g.index.name = "Player"
+    g = g.reset_index().sort_values(["Tkl", "Solo"], ascending=False, kind="stable")
+    return g[DEF_USAGE_COLS].reset_index(drop=True)
 
 
 # ---------- Kicking and punting ----------
