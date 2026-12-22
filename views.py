@@ -2162,3 +2162,45 @@ def bracket_html(seeds: list[tuple[int, str, str, float]], games: list[tuple[int
     for h, a, p in games:
         parts.append(f"<div style='{box}'>{line(h, p)}{line(a, 1 - p)}</div>")
     return "<div>" + "".join(parts) + "</div>"
+
+
+def full_bracket_html(rounds: list[list[dict]], names: dict[str, str], logos: dict[str, str],
+                      shares: dict[str, float] | None = None) -> str:
+    """The playoff from the first round to the final, a column per round
+    (cfp_sim.bracket_games), scrolling sideways on a phone: each side's score
+    once played (the loser dimmed), else its chance to win; a game whose
+    teams aren't both known yet has a dashed border. `shares`: each team's
+    share of runs at its seed, written by its name where it first plays."""
+    shown: set[str] = set()
+
+    def line(side: tuple[int, str], right: str, lost: bool) -> str:
+        seed, t = side
+        logo = logos.get(t)
+        img = (f"<img src='{escape(logo)}' style='height:1.3em;width:1.3em;object-fit:contain;"
+               f"vertical-align:middle;margin-right:0.35em'>" if logo else "")
+        share = ""
+        if shares and t in shares and t not in shown:
+            share = f"<span style='opacity:0.6;font-size:0.8em'>&nbsp;{prob_text(shares[t])} at {seed}</span>"
+        shown.add(t)
+        return (f"<div style='display:flex;justify-content:space-between;align-items:center;gap:0.5em;"
+                f"padding:0.1em 0;{'opacity:0.5;' if lost else ''}'><span><b>{seed}</b>&nbsp;{img}"
+                f"{escape(names.get(t, t))}{share}</span><b>{right}</b></div>")
+
+    cols = []
+    for title, games in zip(("First round", "Quarterfinals", "Semifinals", "National championship"), rounds):
+        boxes = []
+        for g in games:
+            sc = g["score"]
+            right = [f"{x}" for x in sc] if sc else [prob_text(g["p_home"]), prob_text(1 - g["p_home"])]
+            note = " · ".join(x for x in (g["bowl"], g["date"]) if x) if g["set"] else "If the favorites win"
+            boxes.append(
+                f"<div style='border:1px {'solid' if g['set'] else 'dashed'} rgba(128,128,128,0.4);"
+                "border-radius:0.4rem;padding:0.3rem 0.6rem;margin:0.25rem 0'>"
+                f"<div style='opacity:0.6;font-size:0.75em'>{escape(note) or '&nbsp;'}</div>"
+                f"{line(g['home'], right[0], bool(sc) and sc[0] < sc[1])}"
+                f"{line(g['away'], right[1], bool(sc) and sc[1] < sc[0])}</div>")
+        cols.append("<div style='flex:1 0 14.5rem;display:flex;flex-direction:column'>"
+                    f"<div style='font-weight:600;font-size:0.85em'>{title}</div>"
+                    "<div style='flex:1;display:flex;flex-direction:column;justify-content:space-around'>"
+                    + "".join(boxes) + "</div></div>")
+    return "<div style='display:flex;gap:0.75rem;overflow-x:auto'>" + "".join(cols) + "</div>"

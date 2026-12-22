@@ -28,7 +28,9 @@ paired with the next team in the committee's order from another conference.
 A bowl's margin is the model's `postseason.bowl.shrink` of the rating
 difference with its own spread: bowls, with players opting out, have gone
 by about half of it since 2016. Once the playoff field is announced, its seeds
-are the schedule's, not the committee model's.
+are the schedule's (`with_playoff` fills in what it leaves blank), not the
+committee model's, and the bowls and playoff games played keep their result
+and count in the records.
 
 The field follows each season's rules (`cfp_format`): 2024, the five
 highest-ranked conference champions in and the top four champions seeded
@@ -259,6 +261,83 @@ def schedule_games(sched: pd.DataFrame, fbs_ids: set[int], as_of: int | None = N
     }).sort_values(["week", "game_id"]).reset_index(drop=True)
 
 
+_PLAYOFF_COLS = ["playoff_round_name", "playoff_home_seed", "playoff_away_seed"]
+
+
+def with_playoff(sched: pd.DataFrame, ranking=None) -> pd.DataFrame:
+    """The schedule with the playoff games' round and seeds filled in where
+    sportsdataverse leaves them blank (it does on the rounds still to play,
+    so seeds 1–4, which first play in the quarterfinals, were missing): the
+    round from the game's note, a quarterfinal's top seed from the bracket
+    slot its opponent came through, a later game's from the teams' own.
+    Before the quarterfinals list both teams, the byes are the top four of
+    `ranking()` (the committee's last, ESPN team id → rank), in seasons
+    seeded straight by it."""
+    if sched.empty or not {"season_type", "notes", "home_id", "away_id"} <= set(sched.columns):
+        return sched
+    notes = sched["notes"].fillna("").astype(str)
+    cfp = (sched["season_type"].astype(str).str.startswith("post")
+           & notes.str.startswith("College Football Playoff"))
+    if not cfp.any():
+        return sched
+    out = sched.copy()
+    for c in _PLAYOFF_COLS:
+        if c not in out.columns:
+            out[c] = None if c == "playoff_round_name" else np.nan
+    for name in ("First Round", "Quarterfinal", "Semifinal", "National Championship"):
+        out.loc[cfp & out["playoff_round_name"].isna() & notes.str.contains(name), "playoff_round_name"] = name
+    seeds: dict[int, int] = {}
+    for side in ("home", "away"):
+        for tid, sd in zip(out.loc[cfp, f"{side}_id"], out.loc[cfp, f"playoff_{side}_seed"]):
+            if pd.notna(tid) and int(tid) > 0 and pd.notna(sd):  # ESPN's TBD teams are negative
+                seeds[int(tid)] = int(sd)
+    quarters = out[cfp & out["playoff_round_name"].eq("Quarterfinal")]
+    slot = {low: top for top, lows in _QUARTERS.items() for low in lows}
+    for h, a in zip(quarters["home_id"], quarters["away_id"]):
+        if pd.isna(h) or pd.isna(a) or int(h) <= 0 or int(a) <= 0:
+            continue
+        for t, opp in ((int(h), int(a)), (int(a), int(h))):
+            if t not in seeds and seeds.get(opp) in slot:
+                seeds[t] = slot[seeds[opp]]
+    if ranking is not None and sorted(seeds.values()) == list(range(5, 13)) \
+            and not cfp_format(int(out["season"].iloc[0])).champion_byes:
+        ranks = ranking()
+        byes = [int(t) for t in ranks.sort_values().index[:4]]
+        known = [ranks[t] for t in sorted(seeds, key=seeds.get) if t in ranks.index]
+        # Only a ranking that agrees with seeds 5–12 (not one from before Selection Day).
+        if len(byes) == 4 and not set(byes) & set(seeds) and known == sorted(known):
+            seeds.update({t: k + 1 for k, t in enumerate(byes)})
+            # They have no game listed yet: `postseason_games` reads them from here.
+            out.attrs["byes"] = {t: seeds[t] for t in byes}
+    for side in ("home", "away"):
+        col = f"playoff_{side}_seed"
+        out.loc[cfp, col] = out.loc[cfp, col].astype(float).fillna(
+            out.loc[cfp, f"{side}_id"].map(seeds).astype(float))
+    return out
+
+
+def playoff_games(sched: pd.DataFrame, ids: dict[int, str], as_of: int | None = None) -> pd.DataFrame:
+    """The playoff games with both teams set, by kickoff (none when
+    simulating from a regular-season week): round, bowl, date, home, away
+    (abbreviations), neutral, played, home_points, away_points."""
+    cols = ["round", "bowl", "date", "home", "away", "neutral", "played", "home_points", "away_points"]
+    if as_of is not None or "playoff_round_name" not in sched.columns:
+        return pd.DataFrame(columns=cols)
+    s = sched[sched["playoff_round_name"].notna() & sched["home_id"].isin(ids) & sched["away_id"].isin(ids)]
+    kick = pd.to_datetime(s["start_date"], utc=True, errors="coerce").dt.tz_convert("America/New_York")
+    s = s.assign(_kick=kick).sort_values("_kick")
+    return pd.DataFrame({
+        "round": s["playoff_round_name"].to_numpy(),
+        # "College Football Playoff Quarterfinal at the Rose Bowl Presented by …" → "Rose Bowl"
+        "bowl": (s["notes"].astype(str).str.extract(r" at the (.+?)(?: Presented by .*)?$")[0].fillna("").to_numpy()),
+        "date": ["" if pd.isna(d) else f"{d:%a %b} {d.day}" for d in s["_kick"]],
+        "home": s["home_id"].astype(int).map(ids).to_numpy(), "away": s["away_id"].astype(int).map(ids).to_numpy(),
+        "neutral": s["neutral_site"].eq(True).to_numpy(),
+        "played": (s["completed"].eq(True) & s["home_points"].notna()).to_numpy(),
+        "home_points": s["home_points"].to_numpy(), "away_points": s["away_points"].to_numpy(),
+    }, columns=cols)
+
+
 def playoff_results(sched: pd.DataFrame, ids: dict[int, str], as_of: int | None = None) -> dict:
     """The playoff games played (none when simulating from a regular-season
     week): the two teams → the winner."""
@@ -295,6 +374,9 @@ def postseason_games(sched: pd.DataFrame, ids: dict[int, str], idx: dict[str, in
                 t = idx.get(ids.get(int(tid)))
                 if t is not None and pd.notna(sd):
                     seeds[t] = int(sd)
+    for tid, sd in sched.attrs.get("byes", {}).items():
+        if ids.get(tid) in idx:
+            seeds[idx[ids[tid]]] = sd
     if sorted(seeds.values()) != list(range(1, 13)):
         seeds = {}
     b = post[~cfp]
@@ -423,6 +505,7 @@ class CollegeInput:
     bowls: pd.DataFrame | None = None                     # the bowls announced (`postseason_games`), else None
     fixed_seeds: dict = field(default_factory=dict)       # team index → seed, once the field is announced
     transition: set = field(default_factory=set)          # indices of teams up from FCS in the last two seasons
+    playoff: pd.DataFrame | None = None                   # the playoff games set (`playoff_games`)
 
 
 @dataclass
@@ -451,6 +534,7 @@ class CollegeResult:
     final_wins: np.ndarray   # runs × T: wins with the bowl or playoff games
     final_losses: np.ndarray
     bowls: pd.DataFrame | None = None  # the bowls announced, with each one's chances
+    announced: bool = False  # the playoff field is Selection Day's: records count the postseason
 
 
 def prepare(season: int, sched: pd.DataFrame, conferences: pd.DataFrame, ids: dict[int, str],
@@ -518,7 +602,8 @@ def prepare(season: int, sched: pd.DataFrame, conferences: pd.DataFrame, ids: di
                        {frozenset(idx[t] for t in k): idx[w] for k, w in playoff_results(sched, ids, as_of).items()
                         if all(t in idx for t in k)},
                        bowl_slots if bowls.empty else len(bowls), None if bowls.empty else bowls, seeds,
-                       {idx[ids[i]] for i in transition if ids.get(i) in idx})
+                       {idx[ids[i]] for i in transition if ids.get(i) in idx},
+                       playoff_games(sched, ids, as_of))
     left = games[~games["played"]].copy()
     # A game's spread: its own noise (an FCS game's is wider) and both FBS teams' rating errors.
     fcs_game = (left["home"] < 0) | (left["away"] < 0)
@@ -754,12 +839,21 @@ def simulate(inp: CollegeInput, runs: int = sim.SIM_RUNS, seed: int = sim.SIM_SE
         pair = inp.fixed_title[c]
         pw[winner] += 1
         pl[pair[1] if pair[0] == winner else pair[0]] += 1
+    # So do the playoff games and bowls played.
+    for pair, winner in inp.playoff_results.items():
+        pw[winner] += 1
+        pl[next(t for t in pair if t != winner)] += 1
+    if inp.bowls is not None:
+        for r in inp.bowls[inp.bowls["played"]].itertuples(index=False):
+            won, lost = (r.home, r.away) if r.home_margin > 0 else (r.away, r.home)
+            pw[won] += 1
+            pl[lost] += 1
     left_games = g[left].assign(home_team=[inp.teams[i] if i >= 0 else FCS for i in h[left]],
                                 away_team=[inp.teams[i] if i >= 0 else FCS for i in a[left]])
     return CollegeResult(inp.teams, inp.conference, runs, wins, losses, conf_w, title_game, champion,
                          rank, seed, stage, outcomes, left_games.reset_index(drop=True),
                          pw, pl, cw, cl, conf_n, eligible, bowl_game, bowl_win, final_wins, final_losses,
-                         inp.bowls)
+                         inp.bowls, bool(inp.fixed_seeds))
 
 
 def _play_bowls(inp: CollegeInput, rank: np.ndarray, seed: np.ndarray, counted: np.ndarray,
@@ -894,22 +988,30 @@ def record(w, l) -> str:
     return f"{int(w)}-{int(l)}"
 
 
+def record_runs(res: CollegeResult) -> tuple[np.ndarray, np.ndarray]:
+    """Each run's wins and losses (runs × T): with the bowl or playoff games
+    once the field is announced, else the regular season and title game."""
+    return (res.final_wins, res.final_losses) if res.announced else (res.wins, res.losses)
+
+
 def team_table(res: CollegeResult, level: float) -> pd.DataFrame:
     """One row per FBS team: record and conference record now, projected
     wins and the range holding `level` of the runs, and the share of runs it
     plays in and wins its title game, is bowl eligible, makes the playoff,
-    gets a bye, reaches each round and wins it; its average committee rank."""
+    gets a bye, reaches each round and wins it; its average committee rank.
+    Once the field is announced, projected wins count the bowl or playoff
+    games too (`record_runs`)."""
     lo_q, hi_q = (1 - level) / 2, (1 + level) / 2
-    w = res.wins
+    w, l = record_runs(res)
     return pd.DataFrame({
         "Team": res.teams, "Conference": res.conference,
         "Now": [record(a, b) for a, b in zip(res.played_wins, res.played_losses)],
         "Conf now": [record(a, b) for a, b in zip(res.played_conf, res.played_conf_losses)],
-        "W": w.mean(0), "L": res.losses.mean(0),
+        "W": w.mean(0), "L": l.mean(0),
         "Conf W": res.conf_wins.mean(0), "Conf L": res.conf_games - res.conf_wins.mean(0),
         "W low": np.floor(np.quantile(w, lo_q, axis=0)), "W high": np.ceil(np.quantile(w, hi_q, axis=0)),
         "Title game %": res.title_game.mean(0), "Conf champ %": res.champion.mean(0),
-        "Bowl %": (w >= BOWL_WINS).mean(0), "Playoff %": (res.seed > 0).mean(0),
+        "Bowl %": (res.wins >= BOWL_WINS).mean(0), "Playoff %": (res.seed > 0).mean(0),
         "Bye %": ((res.seed >= 1) & (res.seed <= 4)).mean(0),
         "Quarterfinal %": (res.stage >= 2).mean(0), "Semifinal %": (res.stage >= 3).mean(0),
         "Final %": (res.stage >= 4).mean(0), "Champion %": (res.stage == 5).mean(0),
@@ -964,8 +1066,43 @@ def game_prob(inp: CollegeInput, t1: str, t2: str, home: bool) -> float:
     return float(ndtr(mu / np.sqrt(inp.game_sd ** 2 + inp.team_sd[i] ** 2 + inp.team_sd[j] ** 2)))
 
 
+def bracket_games(inp: CollegeInput, field_: list[str]) -> list[list[dict]]:
+    """The whole bracket for `field_` (teams by seed), a list of games per
+    round, in the order the bracket is drawn (seeds 1, 4, 2, 3 from the top):
+    home and away (seed, team), p_home (the home side's chance, the better
+    seed's at a neutral site), score (home, away) once played, set (both
+    teams are known, not projected), bowl and date where scheduled. The winner
+    of a game played goes on, else its favorite."""
+    seed_of = {t: k + 1 for k, t in enumerate(field_)}
+    games = {} if inp.playoff is None else {frozenset((g.home, g.away)): g for g in inp.playoff.itertuples(index=False)}
+
+    def play(t1: str, t2: str, first: bool) -> tuple[dict, str]:
+        if seed_of[t2] < seed_of[t1]:
+            t1, t2 = t2, t1
+        g = games.get(frozenset((t1, t2)))
+        p = game_prob(inp, t1, t2, home=first)
+        score = None
+        if g is not None and g.played:
+            score = (int(g.home_points), int(g.away_points))
+            score = score if g.home == t1 else score[::-1]
+        ahead = score[0] > score[1] if score else p >= 0.5
+        return ({"home": (seed_of[t1], t1), "away": (seed_of[t2], t2), "p_home": p, "score": score,
+                 "set": g is not None, "bowl": g.bowl if g is not None else "", "date": g.date if g is not None else ""},
+                t1 if ahead else t2)
+
+    rounds: list[list[dict]] = []
+    tops = [t for semi in _SEMIS for t in semi]
+    first = [play(*(field_[s - 1] for s in _QUARTERS[t]), True) for t in tops]
+    quarters = [play(field_[t - 1], first[k][1], False) for k, t in enumerate(tops)]
+    semis = [play(quarters[k][1], quarters[k + 1][1], False) for k in (0, 2)]
+    final = [play(semis[0][1], semis[1][1], False)]
+    for r in (first, quarters, semis, final):
+        rounds.append([g for g, _ in r])
+    return rounds
+
+
 def wins_distribution(res: CollegeResult, team: str) -> pd.Series:
-    w = res.wins[:, res.teams.index(team)]
+    w = record_runs(res)[0][:, res.teams.index(team)]
     return pd.Series(w).value_counts(normalize=True).sort_index()
 
 
