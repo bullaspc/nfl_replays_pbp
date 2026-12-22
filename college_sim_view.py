@@ -23,18 +23,20 @@ import replay_core as core
 import season_sim as sim
 import season_store
 from replay_core import SEASON_MIN_PLAYS, season_qualified
-from views import bracket_html, prob_text, section_nav, stat_table, style_seed_odds, style_sim_table
+from views import full_bracket_html, prob_text, section_nav, stat_table, style_seed_odds, style_sim_table
 
 COLLEGE = leagues.COLLEGE
-PROBS = ["Title game", "Conf. title", "Eligible", "Bowl game", "Bowl win", "Playoff", "Bye", "Quarterfinal", "Semifinal", "Final",
+PROBS = ["Title game", "Conf. title", "Eligible", "Bowl game", "Bowl win", "Playoff", "Bye", "Quarterfinal", "Semifinal", "Final game",
          "Champion", "Top 25", "Win %", "If win", "If loss", "Share", "Wins it", "Playoff if so", "If not"]
 
 
 @st.cache_data(ttl=600, show_spinner=False)
 def _schedule(season: int) -> pd.DataFrame:
     """The college schedule with ESPN's finals on the games it doesn't have
-    as completed yet (it's rebuilt a few times a day; ESPN has them in minutes)."""
-    return sim.cfb_with_finals(leagues.load_cfb_schedule(season))
+    as completed yet (it's rebuilt a few times a day; ESPN has them in minutes)
+    and the playoff rounds and seeds it leaves blank."""
+    return cfp_sim.with_playoff(sim.cfb_with_finals(leagues.load_cfb_schedule(season)),
+                                lambda: _ranking(season, None)[0])
 
 
 @st.cache_data(ttl=30, show_spinner=False)
@@ -159,6 +161,17 @@ def _run(season: int, stamp: str, as_of: int | None, results: str, live: bool = 
     return inp, left, cfp_sim.simulate(inp), (weeks[0], weeks[-1]) if weeks else None
 
 
+def _run_key(sched: pd.DataFrame) -> str:
+    """What the runs depend on in the schedule: the games finished, the
+    postseason matchups and seeds set, and the scores of games in progress."""
+    done = sched.loc[sched["completed"].fillna(False).astype(bool), "game_id"].astype(str).tolist()
+    post = sched[sched["season_type"].astype(str).str.startswith("post")]
+    cols = [c for c in ("game_id", "home_id", "away_id", "playoff_home_seed", "playoff_away_seed") if c in post.columns]
+    matchups = [":".join(map(str, r)) for r in post[cols].itertuples(index=False)]
+    byes = [f"bye:{t}:{s}" for t, s in sched.attrs.get("byes", {}).items()]
+    return sim.results_key(done + matchups + byes) + sim.live_key(sched)
+
+
 def _actual(season: int, ids: dict[int, str]) -> pd.DataFrame | None:
     """What happened, once the season's playoff is decided: wins, title game,
     conference title, the playoff field and seed, the national champion."""
@@ -248,8 +261,7 @@ def render(latest_season: int) -> None:
     stamp = COLLEGE.stamp()
     try:
         with st.spinner(f"Playing out the {season} season {sim.SIM_RUNS:,} times…"):
-            inp, left, res, span = _run(season, stamp, as_of, sim.results_key(
-                sched.loc[sched["completed"].fillna(False).astype(bool), "game_id"]) + sim.live_key(sched), live)
+            inp, left, res, span = _run(season, stamp, as_of, _run_key(sched), live)
     except leagues.GameLoadError as e:
         st.title(f"🎲 {season} college football simulation")
         st.warning(str(e))
@@ -271,9 +283,16 @@ def render(latest_season: int) -> None:
     # ---------- Header ----------
     st.title(f"🎲 {season} college football simulation")
     n_left = len(res.left)
-    st.caption(f"{sim.SIM_RUNS:,} runs of the {n_left} regular-season games left with an FBS team, the "
-               "conference title games and the College Football Playoff" if n_left else
-               f"{sim.SIM_RUNS:,} runs of the title games and the playoff")
+    if res.announced:  # Selection Day has been: only the postseason is left
+        n_cfp = 11 - int(inp.playoff["played"].sum())
+        n_bowls = int((~res.bowls["played"].astype(bool)).sum()) if res.bowls is not None else 0
+        st.caption(f"{sim.SIM_RUNS:,} runs of the {n_cfp} playoff game{'s' if n_cfp != 1 else ''} and {n_bowls} "
+                   f"other bowl{'s' if n_bowls != 1 else ''} left, to the national championship; the ones played "
+                   "keep their result")
+    else:
+        st.caption(f"{sim.SIM_RUNS:,} runs of the {n_left} regular-season games left with an FBS team, the "
+                   "conference title games and the College Football Playoff" if n_left else
+                   f"{sim.SIM_RUNS:,} runs of the title games and the playoff")
     st.caption((f"From the season numbers through week {span[1]}, opponent-adjusted, blended with last "
                 "season's" if span else "From last season's numbers alone (no games yet)")
                + f". The playoff: {cfp_sim.format_note(season)}. Ranges hold at least {level_label} of the "
@@ -289,7 +308,17 @@ def render(latest_season: int) -> None:
     # ---------- Playoff race ----------
     st.subheader("Playoff race", anchor="race")
     race = tt[tt["Playoff %"] >= 0.005].sort_values(["Playoff %", "Champion %"], ascending=False)
+    seed_no = {res.teams[t]: k for t, k in inp.fixed_seeds.items()}
+    if res.announced:
+        race = race.assign(seed=race["Team"].map(seed_no)).sort_values(
+            ["Champion %", "Final %", "Semifinal %", "Quarterfinal %", "seed"], ascending=[False] * 4 + [True])
     view = pd.DataFrame({
+        "Seed": [str(seed_no[t]) for t in race["Team"]],
+        "Conf": race["Conference"].to_numpy(), "Now": race["Now"].to_numpy(),
+        "Proj.": [f"{w:.1f}–{l:.1f}" for w, l in zip(race["W"], race["L"])],
+        "Quarterfinal": race["Quarterfinal %"].to_numpy(), "Semifinal": race["Semifinal %"].to_numpy(),
+        "Final game": race["Final %"].to_numpy(), "Champion": race["Champion %"].to_numpy(),
+    }) if res.announced else pd.DataFrame({
         "Conf": race["Conference"].to_numpy(), "Now": race["Now"].to_numpy(),
         "CFP now": [("" if pd.isna(r) else f"{int(r)}") for r in race["CFP now"]],
         "Proj.": [f"{w:.1f}–{l:.1f}" for w, l in zip(race["W"], race["L"])],
@@ -297,7 +326,7 @@ def render(latest_season: int) -> None:
                                   for lo, hi in zip(race["W low"], race["W high"])],
         "Conf. title": race["Conf champ %"].to_numpy(), "Playoff": race["Playoff %"].to_numpy(),
         "Call": [sim.call(p, level) for p in race["Playoff %"]], "Bye": race["Bye %"].to_numpy(),
-        "Semifinal": race["Semifinal %"].to_numpy(), "Final": race["Final %"].to_numpy(),
+        "Semifinal": race["Semifinal %"].to_numpy(), "Final game": race["Final %"].to_numpy(),
         "Champion": race["Champion %"].to_numpy(),
     })
     view.index = pd.Index([nm(t) for t in race["Team"]], name="Team")
@@ -308,6 +337,9 @@ def render(latest_season: int) -> None:
                     np.where(a["Seed"].fillna(0).to_numpy() > 0, "✓", ""))
     stat_table(style_sim_table(view, PROBS))
     st.caption(
+        "The twelve teams of the field. **Now** and **Proj.** (the average final record over the runs) count the "
+        "playoff games; the percentages are the share of runs a team reaches the quarterfinals, the semifinals "
+        "and the final, and wins it all: — once it's out." if res.announced else
         f"Every team in the field in at least 0.5% of the runs. **CFP now** is the committee's {rank_label} "
         "ranking" + (" (none out yet)" if not cfp_now else "") + f"; **Proj.** the average record over the "
         f"runs (regular season and title game), **Wins** the range holding at least {level_label} of them. "
@@ -318,27 +350,31 @@ def render(latest_season: int) -> None:
            else ""))
 
     # ---------- Bracket ----------
-    st.subheader("Projected bracket", anchor="bracket")
+    st.subheader("Bracket" if res.announced else "Projected bracket", anchor="bracket")
     field_ = cfp_sim.projected_field(res, season)
     seeds_t = cfp_sim.seed_table(res, 0.0)
-    rows = [(k + 1, t, nm(t), float(seeds_t.at[t, k + 1])) for k, t in enumerate(field_)]
-    first = [(h, a, cfp_sim.game_prob(inp, field_[h - 1], field_[a - 1], home=True))
-             for h, a in cfp_sim._FIRST_ROUND]
-    st.html(bracket_html(rows, first, [1, 2, 3, 4], logos))
-    st.caption("The most likely field under the rules: the likeliest champion of each conference whose "
+    shares = None if res.announced else {t: float(seeds_t.at[t, k + 1]) for k, t in enumerate(field_)}
+    st.html(full_bracket_html(cfp_sim.bracket_games(inp, field_), names, logos, shares))
+    st.caption("The field and its seeds as announced: the score of each game played, else each side's chance to win "
+               "it. Dashed games don't have both teams yet and show the favorites meeting; the table above has "
+               "every team's chances over all the runs. Seeds 5–8 hosted the first round; the rest is at neutral "
+               "sites." if res.announced else
+               "The most likely field under the rules: the likeliest champion of each conference whose "
                "title brings a bid" + (" and the Group of 6 team likeliest in" if cfp_sim.cfp_format(season).power4_in
                                        else "") + ", then the teams likeliest to make it, seeded by the "
                "assignment with the most runs behind it, each team's share of runs at that seed by its name. "
                "Seeds 1–4 have "
-               "byes; 5–8 host 12–9 on campus (each game's chances on the right), and the winners go on to "
-               "the quarterfinals against 4, 3, 2 and 1 at bowl sites.")
-    with st.expander("Seed odds", expanded=False, key="_sim_cfb_exp_seeds"):
-        t = cfp_sim.seed_table(res)
-        t.index = [nm(x) for x in t.index]
-        t.index.name = "Team"
-        t.columns = [str(c) for c in t.columns]
-        stat_table(style_seed_odds(t))
-        st.caption("The share of runs each team ends at each seed, or out.")
+               "byes; 5–8 host 12–9 on campus (each game's chances on the right), and the favorites go on to "
+               "the quarterfinals against 4, 3, 2 and 1 at bowl sites, the semifinals and the final.")
+    if not res.announced:
+        exp = st.expander("Seed odds", expanded=False, key="_sim_cfb_exp_seeds")
+        with exp:
+            t = cfp_sim.seed_table(res)
+            t.index = [nm(x) for x in t.index]
+            t.index.name = "Team"
+            t.columns = [str(c) for c in t.columns]
+            stat_table(style_seed_odds(t))
+            st.caption("The share of runs each team ends at each seed, or out.")
 
     # ---------- Conferences ----------
     st.subheader("Conferences", anchor="conferences")
@@ -421,15 +457,22 @@ def render(latest_season: int) -> None:
         c1 = st.columns(2, wrap=False)
         c1[0].metric("Now", row["Now"], help=f"Conference {row['Conf now']}")
         c1[1].metric("Projected", f"{row['W']:.1f}–{row['L']:.1f}",
-                     help=f"Regular season and title game; wins in {level_label} of the runs: "
+                     help=f"Bowl and playoff games included; wins in {level_label} of the runs: "
+                          f"{row['W low']:.0f}–{row['W high']:.0f}" if res.announced else
+                          f"Regular season and title game; wins in {level_label} of the runs: "
                           f"{row['W low']:.0f}–{row['W high']:.0f}. With the bowl or playoff games: "
                           f"{row['Final W']:.1f}–{row['Final L']:.1f}")
         c2 = st.columns(2, wrap=False)
         c2[0].metric("Playoff", prob_text(row["Playoff %"]).replace("⁠", ""),
-                     help=f"Conference title {prob_text(row['Conf champ %'])} · bye {prob_text(row['Bye %'])}")
+                     help=(f"Seed {seed_no[team]}" if team in seed_no else "Not in the field") if res.announced else
+                          f"Conference title {prob_text(row['Conf champ %'])} · bye {prob_text(row['Bye %'])}")
         c2[1].metric("National title", prob_text(row["Champion %"]).replace("⁠", ""),
-                     help=f"Avg committee rank {row['Avg rank']:.1f}")
-    st.caption(f"Bowl eligible {prob_text(row['Eligible %']).replace(chr(0x2060), '')} · a bowl game outside the "
+                     help=None if res.announced else f"Avg committee rank {row['Avg rank']:.1f}")
+    st.caption(" · ".join(f"{label} {prob_text(row[c]).replace(chr(0x2060), '')}" for label, c in
+                          (("Quarterfinals", "Quarterfinal %"), ("semifinals", "Semifinal %"),
+                           ("final", "Final %"), ("national title", "Champion %")))
+               if team in seed_no else
+               f"Bowl eligible {prob_text(row['Eligible %']).replace(chr(0x2060), '')} · a bowl game outside the "
                f"playoff {prob_text(row['Bowl game %']).replace(chr(0x2060), '')} · wins it "
                f"{prob_text(row['Bowl win %']).replace(chr(0x2060), '')} · final record with the bowl or "
                f"playoff games {row['Final W']:.1f}–{row['Final L']:.1f}")
@@ -438,7 +481,7 @@ def render(latest_season: int) -> None:
                            text=[prob_text(p).replace("⁠", "") for p in dist.to_numpy()],
                            textposition="outside", hovertemplate="%{x:g} wins: %{y:.1%}<extra></extra>"))
     fig.update_layout(height=240, margin=dict(l=10, r=10, t=30, b=30), dragmode=False,
-                      title=dict(text=f"{nm(team)}: wins (regular season and title game)", font=dict(size=14)),
+                      title=dict(text=f"{nm(team)}: wins ({'whole season' if res.announced else 'regular season and title game'})", font=dict(size=14)),
                       yaxis=dict(visible=False, fixedrange=True), xaxis=dict(dtick=1, fixedrange=True))
     st.plotly_chart(fig, config={"displayModeBar": False, "scrollZoom": False}, width="stretch")
     lev = cfp_sim.leverage(res, team)
@@ -467,7 +510,19 @@ def render(latest_season: int) -> None:
 
     # ---------- Games left ----------
     st.subheader("Games left", anchor="games")
-    if left.empty:
+    to_play = inp.playoff[~inp.playoff["played"].astype(bool)] if inp.playoff is not None else None
+    if left.empty and to_play is not None and not to_play.empty:
+        p_home = np.array([cfp_sim.game_prob(inp, h, a, home=not n)
+                           for h, a, n in zip(to_play["home"], to_play["away"], to_play["neutral"])])
+        stat_table(style_sim_table(pd.DataFrame({
+            "Round": to_play["round"].to_numpy(), "Bowl": to_play["bowl"].to_numpy(), "Date": to_play["date"].to_numpy(),
+            "Game": [f"{nm(a)} {'vs' if n else '@'} {nm(h)}"
+                     for a, h, n in zip(to_play["away"], to_play["home"], to_play["neutral"])],
+            "Favorite": [nm(h if p >= 0.5 else a) for h, a, p in zip(to_play["home"], to_play["away"], p_home)],
+            "Win %": np.maximum(p_home, 1 - p_home),
+        }), PROBS), hide_index=True)
+        st.caption("The playoff games with both teams set. The other bowls left are under Bowls.")
+    elif left.empty:
         st.caption("No regular-season games left.")
     else:
         weeks_left = sorted(left["week"].unique())
@@ -531,6 +586,10 @@ opponent is holds. Bowls haven't gone by the ratings the way the season did: fro
 ratings, 2016–2025's {bowl.get('games', 0)} bowls went by {bowl.get('shrink', 1.0):.2f} of the rating gap with
 {bowl.get('sd', 0):.0f} points of spread (opt-outs), so a bowl's favorite is only a modest one; playoff games went by
 the ratings like the regular season.
+
+**The postseason.** Once the field is announced, its seeds are the real ones and every bowl and playoff
+game played keeps its result and counts in the records; the rest of the bracket is played out to the national
+championship. The ratings stay those of the end of the regular season: bowls and playoff games don't move them.
 
 **Title games.** From the final regular-season results, the standings put 16 of 2024–25's 18 title games
 together in every run (2025's five-way ACC tie included); the two misses were three- and four-way ties in
