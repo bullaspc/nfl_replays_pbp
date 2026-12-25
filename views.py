@@ -28,20 +28,28 @@ def smap(styled, func, **kwargs):
     except AttributeError:
         return styled.applymap(func, **kwargs)
 
-# Text on percentile_color's cells: 6:1 or better on every shade of its side.
-_ON_GREEN, _ON_RED = "#0a3319", "#4a0a12"
-
-
 def percentile_color(pct: float) -> str:
     """CSS string for a red→white→green diverging color at the given percentile."""
     if pd.isna(pct):
         return ""
-    # Red(240,135,140) → White(255,255,255) → Green(95,195,125). Both ends stop
-    # short of a dark one so a single dark text of the same hue reads on all of
-    # it: deeper ends made the text flip between black and white where neither did.
-    end, text = ((240, 135, 140), _ON_RED) if pct < 50 else ((95, 195, 125), _ON_GREEN)
-    t = abs(pct - 50) / 50.0
-    r, g, b = (int(255 + t * (c - 255)) for c in end)
+    # Red(190,35,55) → White(255,255,255) → Green(25,135,60)
+    if pct <= 50:
+        t = pct / 50.0
+        r = int(190 + t * (255 - 190))
+        g = int(35  + t * (255 - 35))
+        b = int(55  + t * (255 - 55))
+    else:
+        t = (pct - 50) / 50.0
+        r = int(255 + t * (25  - 255))
+        g = int(255 + t * (135 - 255))
+        b = int(255 + t * (60  - 255))
+    # Text: white as soon as it reads on the cell (3:1, in semibold), so the
+    # darker reds and greens never carry black text; near-black on light cells.
+    def _lin(c: int) -> float:
+        c /= 255
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+    lum = 0.2126 * _lin(r) + 0.7152 * _lin(g) + 0.0722 * _lin(b)
+    text = "#ffffff; font-weight: 600" if 1.05 / (lum + 0.05) >= 3 else "#212529"
     return f"background-color: #{r:02x}{g:02x}{b:02x}; color: {text}"
 
 def style_sr_table(df: pd.DataFrame,
@@ -1798,7 +1806,7 @@ def hex_or_none(v):
 
 
 # The play call's options, in the bar's order, with their colors.
-CALL_COLORS = {"Pass": "#4C78A8", "Run": "#F58518", "FG": "#2E7D32", "Punt": "#8C8C8C"}
+CALL_COLORS = {"Pass": "#4C78A8", "Run": "#F58518", "FG": "#54A24B", "Punt": "#8C8C8C"}
 
 
 def call_bar_html(shares: dict) -> str:
