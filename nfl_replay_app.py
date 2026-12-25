@@ -37,7 +37,7 @@ from replay_core import (
     EXPLOSIVE_RUN_YDS, GAME_SECONDS, LINE_LOWER_IS_BETTER, boxscore, cursor_anchor, cursor_from_anchor, cursor_from_elapsed,
     down_distance, drive_chart, drive_field_spots, explosive_plays, field_pos_label, filter_plays,
     HEAVY_BOX, PLAY_KINDS, CHART_SIDES, chart_rates, chart_view, game_ranks, PLAYER_MIN_PLAYS, TENDENCY_DOWNS, chart_table, has_air_yards, line_play_stats, pass_tendencies, period_label, play_timeline,
-    run_tendencies, scoring_timeline, game_over, play_splits, series_success, situation_label, situational_success_rate, situational_table, stat_percentiles, team_stats, top_defenders, top_players, top_plays, top_plays_wpa, TOP_PLAY_MODES, special_teams_box, kick_log, top_kickers, top_punters, with_class_year, with_draft, wp_crossings,
+    run_tendencies, scoring_timeline, game_over, play_splits, series_success, situation_label, situational_success_rate, situational_table, stat_percentiles, team_stats, top_defenders, top_players, SCRAMBLE_COLS, top_plays, top_plays_wpa, TOP_PLAY_MODES, special_teams_box, kick_log, top_kickers, top_punters, with_class_year, with_draft, wp_crossings,
     FG_RANGE, RUNOFF_SECS, first_downs_to_kick_last, milks_for_kick, HURRY_PLAY_SECS, HURRY_RUNOFF_SECS, HURRY_STOP_SHARE, NET_PUNT, RUN_SECS, SCENARIO_SECS, first_downs_to_kneel, fmt_clock, next_snap, scores_needed,
     clock_stops, plays_left, snap_wp_state, three_and_out, timeouts_left,
     PASS_MARGIN_BINS, PASS_PHASES, PASS_STOP_SHARE, after_three_and_out, pass_phase, pass_rate, runoff_secs,
@@ -54,7 +54,7 @@ from views import style_middle8_table, style_luck_table, style_usage_table
 from views import (draft_note, 
     MATCHUP_TINTS, build_plays_df, call_bar_html, drive_field_figure, hex_or_none, keep_screen_awake,
     mobile_css, momentum_figure, pass_tendency_figure, plays_table, run_tendency_figure, scoreboard_html, smap, style_drive_chart,
-    stat_table, style_chart_table, style_defense_table, style_fourth_downs, style_fourth_summary, style_kick_log, style_kicking_table, style_line_table, style_matchup_table, style_player_table,
+    stat_table, style_chart_table, style_defense_table, style_fourth_downs, style_fourth_summary, style_kick_log, style_kicking_table, style_line_table, style_matchup_table, scramble_table, style_player_table,
     style_play_mix, style_play_splits, style_scoring_timeline, style_series_table, style_sr_table, style_stat_table, ticker_html, time_bar_html,
     timeout_pips, EPA_FLOW_VIEWS, epa_flow_figure, wp_area_figure,
 )
@@ -1899,8 +1899,19 @@ elif _area == "Players":
                 elif _kind == "defense":
                     stat_table(style_defense_table(_lead_df), hide_index=True)
                 else:
-                    stat_table(style_player_table(_lead_df, _kind, _player_baselines),
-                               hide_index=True)
+                    # Scrambles in a table of their own: as columns they'd run off
+                    # the side of a half-width passing table.
+                    _scr_cols = [c for c in SCRAMBLE_COLS if c in _lead_df.columns]
+                    stat_table(style_player_table(_lead_df.drop(columns=_scr_cols), _kind,
+                                                  _player_baselines), hide_index=True)
+                    if _scr_cols:
+                        _scr_df = _lead_df.loc[_lead_df["Scr EPA/play"].notna(), ["Player", *_scr_cols]]
+                        if not _scr_df.empty:
+                            st.caption("Scrambles")
+                            stat_table(scramble_table(_scr_df), hide_index=True)
+        if _kind == "passing" and "Scr" not in missing_stats:
+            st.caption("Scrambles count as carries in Rushing, not in the passing numbers; uncolored, "
+                       "since a game has only a few.")
     st.subheader("Kicking and punting")
     col_a, col_h = st.columns(2)
     for col, team in [(col_a, away), (col_h, home)]:

@@ -1012,7 +1012,9 @@ class NFLLeague(League):
         return _read_nfl_baseline(season)
 
     def missing_stats(self, pbp: pd.DataFrame) -> frozenset:
-        return frozenset({"Hurries"})  # nflfastR has QB hits instead
+        drop = frozenset({"Hurries"})  # nflfastR has QB hits instead
+        season = int(str(pbp["game_id"].iloc[0])[:4]) if len(pbp) else core.SCRAMBLE_FIRST_SEASON
+        return drop if season >= core.SCRAMBLE_FIRST_SEASON else drop | set(core.SCRAMBLE_COLS)
 
     def _season_pbp(self, season: int, stamp: str) -> pd.DataFrame:
         try:

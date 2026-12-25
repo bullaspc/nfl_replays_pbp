@@ -649,7 +649,9 @@ def _tools(ctx: GameContext, strict: bool) -> list[dict]:
          {"team": {"type": "string", "enum": [ctx.away, ctx.home]}}, ["team"]),
         ("get_player_leaders",
          "The dashboard's Player leaders for one team and unit. Defense lists "
-         + _LEAGUE[ctx.league]["defense"] + ".",
+         + _LEAGUE[ctx.league]["defense"] + "."
+         + (" A passer's Scr columns are his scrambles, which count as carries, not dropbacks."
+            if ctx.league == "NFL" else ""),
          {"team": {"type": "string", "enum": [ctx.away, ctx.home]},
           "unit": {"type": "string", "enum": ["passing", "rushing", "receiving", "defense"]}},
          ["team", "unit"]),

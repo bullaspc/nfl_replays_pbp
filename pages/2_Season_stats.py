@@ -25,7 +25,7 @@ from replay_core import (FRANCHISE_MOVES, SEASON_ADJUST_SKIP, SEASON_VOLUME,
     USAGE_GLOSSARY, USAGE_MIN_PER_GAME, USAGE_RATE_COLS, share_hhi, MIX_DECIDED_WP, MIX_OPEN_WP,
     MIX_PREDICTABILITY, MIX_BOUNDS, MIX_EVEN_Z, season_play_mix,
     ADJUST_MAX_PASSES, CHART_ROWS, CLASS_COL, COMPARE_ABS_FULL, COMPARE_FULL_PCT, COMPARE_MODES, PLAYER_LOWER_IS_BETTER, EXPLOSIVE_RUN_YDS, HEAVY_BOX, LINE_ROWS, NGS_CHART_COLS, NGS_COLS, NGS_GLOSSARY,
-    NGS_RATE_COLS, PLAYER_GLOSSARY, SCATTER_HIGHER_IS_BETTER, SCATTER_LOWER_IS_BETTER,
+    NGS_RATE_COLS, PLAYER_GLOSSARY, SCRAMBLE_FIRST_SEASON, SCRAMBLE_MIN_PLAYS, SCATTER_HIGHER_IS_BETTER, SCATTER_LOWER_IS_BETTER,
     PLAYER_MIN_PLAYS, PLAYER_VOLUME_COL, FG_BANDS, KICK_GLOSSARY, KICK_MIN_PER_GAME, KICK_RATE_COLS,
     KICK_VOLUME_COL, PUNT_GLOSSARY, PUNT_TOUCHBACK_YDS,
     OT_QTR, SEASON_MIN_PLAYS, SHRINK_GAMES, SR_SITUATIONS, STUFF_MAX_YDS, OPPORTUNITY_RUN_YDS, SCORING_OPP_YDS, TENDENCY_DOWNS, VENUES, NO_FILTER, PlayFilter, WEATHER, weather_games, FREEZING_F, HOT_F, WINDY_MPH,
@@ -1128,6 +1128,10 @@ def _leaderboard(kind: str, c2, c3) -> None:
                       "came against; counts and aDOT are as played." if adjusted else "")
                    + (" Every picked season is listed, a row per player, team and season; "
                       "colors rank among all of them." if multi else ""))
+        if "Scr" in df.columns:
+            st.caption("**Scr** scrambles, **Scr SR%** and **Scr EPA/play** their success rate and "
+                       "EPA per play, as played (ones a penalty wiped out count in the rates, not in Scr). They count as carries in Rushing, not in the "
+                       f"passing numbers; colored from {SCRAMBLE_MIN_PLAYS} scrambles.")
         if has_ngs:
             st.caption(_ngs_note(kind))
         if multi:
@@ -1374,7 +1378,9 @@ yards. The grey dash and hover are the whole league over the same games.
 **Players.** Season totals for the selection; a traded player has a row per team. Rates (SR%,
 aDOT, EPA/play) are colored only for players above the minimum, by default the per-game
 minimum ({PLAYER_MIN_PLAYS["passing"]} dropbacks, {PLAYER_MIN_PLAYS["rushing"]} carries,
-{PLAYER_MIN_PLAYS["receiving"]} targets) times the most games a team played. Kicking and
+{PLAYER_MIN_PLAYS["receiving"]} targets) times the most games a team played. A
+passer's scrambles (Scr, NFL from {SCRAMBLE_FIRST_SEASON}: college text doesn't tell them from other
+runs) are his carries the play text calls scrambles; they stay as played. Kicking and
 punting are as played: field goals made/attempted overall and by distance
 ({", ".join(b for b, _, _ in FG_BANDS)} yds, the kick's length), extra points, and FG EPA, the
 expected points his field goal tries added (a make from 50 is worth more than one from 25, a miss

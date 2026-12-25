@@ -73,13 +73,14 @@ RAW_COLS = [
 
 # Player-leader columns the college feed doesn't have: it has no QB hits (it
 # has hurries), and only stat-crew text names tacklers (see _crew_columns).
-NO_QB_HITS = frozenset({"QB Hits", "Hits"})
+# No scrambles either (replay_core.SCRAMBLE_COLS): the text calls them runs.
+NO_QB_HITS = frozenset({"QB Hits", "Hits", "Scr", "Scr SR%", "Scr EPA/play"})
 TACKLE_STATS = frozenset({"Tackles", "TFL", "Hurries"})
 _TACKLE_COLS = ["solo_tackle_1_player_name", "assist_tackle_1_player_name"]
 
 
 def missing_leader_stats(pbp: pd.DataFrame) -> frozenset:
-    """The Player-leader columns `pbp` can't fill: QB hits always, and
+    """The Player-leader columns `pbp` can't fill: QB hits and scrambles always, and
     tackles, TFLs and hurries when its text names no tacklers (games before
     late 2025, mostly), rather than a column of zeros."""
     named = any(c in pbp.columns and pbp[c].notna().any() for c in _TACKLE_COLS)

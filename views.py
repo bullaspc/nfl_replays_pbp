@@ -13,7 +13,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from replay_core import (MIX_TOTAL, DRAFT_BADGES, draft_note as _draft_tags_note, CHART_LOWER_IS_BETTER, CHART_STYLE, chart_label, PLAYER_COMPARE_STYLE, compare_strength, EDGE_EVEN, GAME_TOTAL_ROWS, LINE_COUNT_ROWS, LINE_LOWER_IS_BETTER, LOWER_IS_BETTER, PLAY_CATS,
-                         PLAY_SPLIT_GROUPS, NGS_FORMATS, NGS_RATE_COLS, PLAYER_MIN_PLAYS, PLAYER_RATE_COLS, PLAYER_VOLUME_COL, SEASON_PER_GAME, SEASON_VOLUME,
+                         PLAY_SPLIT_GROUPS, NGS_FORMATS, NGS_RATE_COLS, PLAYER_MIN_PLAYS, PLAYER_RATE_COLS, PLAYER_VOLUME_COL, SCRAMBLE_MIN_PLAYS, SCRAMBLE_RATE_COLS, SEASON_PER_GAME, SEASON_VOLUME,
                          SR_METRICS, SR_SUBTOTALS, down_distance, edge_label,
                          field_pos_label, fmt_top, percentile_of, period_label, play_type_label, start_label,
                          EPA_PARTS, cumulative_epa,
@@ -269,7 +269,7 @@ def style_line_table(df: pd.DataFrame, baselines: dict | None = None):
 
 
 _PLAYER_FORMATS = {"SR%": "{:.1f}%", "aDOT": "{:.1f}", "EPA/play": "{:.2f}",
-                   "Total EPA": "{:+.1f}", **NGS_FORMATS}
+                   "Total EPA": "{:+.1f}", "Scr SR%": "{:.1f}%", "Scr EPA/play": "{:+.2f}", **NGS_FORMATS}
 def style_defense_table(df: pd.DataFrame):
     """A defensive leaders table: counts, shown as 1 or 0.5 (half sacks and
     half TFLs) rather than 1.0; the season's Tkl % as a percent."""
@@ -521,7 +521,20 @@ def style_player_table(df: pd.DataFrame, kind: str, baselines: dict | None = Non
                              na_rep="—")
     rate_cols = [c for c in [*PLAYER_RATE_COLS[kind], *NGS_RATE_COLS.get(kind, [])]
                  if c in df.columns]
-    return styled.apply(_colors, subset=rate_cols) if rate_cols else styled
+    if rate_cols:
+        styled = styled.apply(_colors, subset=rate_cols)
+    if "Scr" in df.columns:  # on their own minimum; no baseline (a single game): plain
+        enough = qualified & (df["Scr"] >= SCRAMBLE_MIN_PLAYS)
+        styled = styled.apply(
+            lambda col: [percentile_color(percentile_of(v, arrs.get(col.name, np.array([])))) if q else ""
+                         for v, q in zip(col, enough)], subset=SCRAMBLE_RATE_COLS)
+    return styled
+
+
+def scramble_table(df: pd.DataFrame):
+    """Player and `SCRAMBLE_COLS` as the replay shows them under Passing,
+    uncolored: a game has only a few."""
+    return df.style.format({c: _PLAYER_FORMATS[c] for c in SCRAMBLE_RATE_COLS})
 
 
 def style_season_table(df: pd.DataFrame, ranks: pd.DataFrame):

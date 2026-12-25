@@ -769,11 +769,16 @@ POWER_MAX_TOGO = 2
 OL_PENALTY = r"(?i)(?<!defensive )holding|false start|ineligible downfield|illegal man downfield"
 
 
+def scrambles(td: pd.DataFrame) -> pd.Series:
+    """Rows whose text says the QB scrambled (NFL gamebook text, reliably from
+    `SCRAMBLE_FIRST_SEASON` on; college text never says so)."""
+    return td["desc"].fillna("").str.contains("scrambles", case=False, regex=False)
+
+
 def _designed_runs(td: pd.DataFrame) -> pd.Series:
     """Runs on a down, leaving out kneels and scrambles."""
-    scramble = td["desc"].fillna("").str.contains("scrambles", case=False, regex=False)
     return (td["down"].notna() & (td["rush_attempt"].fillna(0) == 1)
-            & (td["qb_kneel"].fillna(0) == 0) & ~scramble)
+            & (td["qb_kneel"].fillna(0) == 0) & ~scrambles(td))
 
 
 # ---------- Expected rushing yards ----------
@@ -1523,6 +1528,26 @@ PLAYER_RATE_COLS = {"passing": ["SR%", "aDOT", "EPA/play"],
 # in the baseline and to be colored: a rate over a couple of plays says little.
 PLAYER_VOLUME_COL = {"passing": "Att", "rushing": "Att", "receiving": "Tgt"}
 PLAYER_MIN_PLAYS = {"passing": 10, "rushing": 5, "receiving": 3}
+# A passer's scrambles, beside his dropbacks (they count as his carries in the
+# rushing table): how many, and their success rate and EPA/play. A game has
+# only a few, so the rates are colored over a season only, from
+# `SCRAMBLE_MIN_PLAYS` scrambles. Leagues and seasons whose text doesn't mark
+# them drop the columns (`League.missing_stats`).
+SCRAMBLE_RATE_COLS = ["Scr SR%", "Scr EPA/play"]
+SCRAMBLE_COLS = ["Scr", *SCRAMBLE_RATE_COLS]
+SCRAMBLE_MIN_PLAYS = 10
+SCRAMBLE_FIRST_SEASON = 2006
+
+
+def _scramble_stats(td: pd.DataFrame) -> pd.DataFrame:
+    """`SCRAMBLE_COLS` per player over one offense's plays, from the carries
+    `_player_plays` credits (ones a penalty wiped out add to the rates only)."""
+    runs = _player_plays(td, "rushing")
+    runs = runs[scrambles(runs)]
+    g = runs.assign(_n=(runs["play_type"] != "no_play").astype(int),
+                    _success=(runs["epa"].fillna(0) > 0) * 100.0).groupby("rusher_player_name")
+    return pd.DataFrame({"Scr": g["_n"].sum(), "Scr SR%": g["_success"].mean().round(1),
+                         "Scr EPA/play": g["epa"].mean().round(2)})
 
 
 def _player_plays(td: pd.DataFrame, kind: str) -> pd.DataFrame:
@@ -1609,6 +1634,9 @@ def top_players(revealed: pd.DataFrame, team: str, kind: str, n: int = 3,
     g[int_cols] = g[int_cols].astype(int)
     g["EPA/play"] = (g["_epa"] / g["_plays"]).round(2)
     g["Total EPA"] = g["_epa"].round(1)
+    if kind == "passing" and not drop.issuperset(SCRAMBLE_COLS):
+        g = g.join(_scramble_stats(td), on="Player")
+        g["Scr"] = g["Scr"].fillna(0).astype(int)
     g = g.drop(columns=["_epa", "_plays", *[c for c in drop if c in g.columns]])
     return g.sort_values("Yds", ascending=False).head(n)
 
@@ -3093,6 +3121,10 @@ def season_player_distributions(players: dict[str, pd.DataFrame],
         out[kind] = {c: np.sort(q[c].dropna().to_numpy(dtype=float))
                      for c in [*PLAYER_RATE_COLS[kind], *NGS_RATE_COLS.get(kind, [])]
                      if c in q.columns}
+        if kind == "passing" and "Scr" in q.columns:
+            enough = q[q["Scr"] >= SCRAMBLE_MIN_PLAYS]
+            out[kind].update({c: np.sort(enough[c].dropna().to_numpy(dtype=float))
+                              for c in SCRAMBLE_RATE_COLS})
     return out
 
 
@@ -3120,6 +3152,8 @@ PLAYER_GLOSSARY = {
         "aDOT": "average depth of target (air yards per attempt)", "Sacks": "sacks taken",
         "Hits": "QB hits taken", "SR%": "success rate (share of plays with EPA > 0)",
         "EPA/play": "expected points added per play", "Total EPA": "EPA added over all his plays",
+        "Scr": "scrambles", "Scr SR%": "success rate on his scrambles",
+        "Scr EPA/play": "expected points added per scramble",
     },
     "rushing": {
         "G": "games", "Att": "carries (no kneels)", "Yds": "rushing yards",
@@ -3136,7 +3170,7 @@ PLAYER_GLOSSARY = {
 }
 # Which way is good for the players chart's colors; the rest are style or
 # volume, not good or bad.
-SCATTER_HIGHER_IS_BETTER = {"EPA/play", "Total EPA", "SR%", "Yds", "TD", "Cmp%", "CPOE",
+SCATTER_HIGHER_IS_BETTER = {*SCRAMBLE_RATE_COLS, "EPA/play", "Total EPA", "SR%", "Yds", "TD", "Cmp%", "CPOE",
                             "Rec", "YAC", "Exp", "Sep", "Catch%", "YAC/R", "+YAC/R",
                             "YPC", "RYOE", "RYOE/att", "ROE%"}
 SCATTER_LOWER_IS_BETTER = {"INT", "Sacks", "Hits", "Stuffed"}
@@ -3333,7 +3367,7 @@ PLAYER_LOWER_IS_BETTER = {"passing": {"INT", "Sacks", "Hits"}, "rushing": {"Stuf
                           "receiving": set(), "defenders": set(), "kicking": set(),
                           "punting": {"TB", "Blk"}}
 # Player columns a change in isn't good or bad.
-PLAYER_COMPARE_STYLE = {"G", "aDOT", "Att", "Tgt", "Car", "Punts", "FGA", "TTT", "CAY", "AYD", "AYTS",
+PLAYER_COMPARE_STYLE = {"G", "Scr", "aDOT", "Att", "Tgt", "Car", "Punts", "FGA", "TTT", "CAY", "AYD", "AYTS",
                         "Long CAD", "Cush", "IAY", "TAY%", "8+D%", "TLOS", "Eff"}
 
 
