@@ -2058,9 +2058,51 @@ def section_nav(links: list[tuple[str, str]]) -> None:
                 unsafe_allow_html=True)
 
 
+# Amazon Silk on a Fire TV: the remote's cursor scrolls the page, but Streamlit's
+# page is exactly one screen tall and its content scrolls inside stMain, so
+# nothing moved. Here the document itself scrolls: the containers grow with the
+# content, the header sticks, and an open sidebar scrolls along with the page (its
+# height and position are inline styles, hence !important), except where Streamlit
+# lays it over the page (narrow screens), where it keeps a scroll of its own.
+# A dialog scrolls inside its overlay too, and a TV is about 540px tall: the
+# welcome's Start button was past the edge, so dialogs shrink to fit the tallest
+# one (the welcome's Just the numbers, 730px). By transform, not zoom, which
+# older Chromium leaves out of the positions the select menus are placed by.
+_SILK_CSS = """<style>
+[data-testid="stApp"], [data-testid="stAppViewContainer"] {
+  position: relative; overflow: visible; height: auto; min-height: 100vh;
+}
+[data-testid="stAppViewContainer"] > div:has(> [data-testid="stMain"]) { height: auto; min-width: 0; }
+[data-testid="stMain"] { position: relative; overflow: visible; height: auto; }
+[data-testid="stHeader"] { position: sticky; top: 0; }
+[data-testid="stSidebar"][data-collapsed="true"] { height: 0 !important; overflow: hidden; }
+@media (max-width: 768px) {
+  [data-testid="stSidebar"][data-collapsed="false"] {
+    position: fixed !important; top: 0; height: 100vh !important;
+  }
+}
+@media (max-height: 800px) {
+  [data-testid="stDialog"] { padding-top: 0; padding-bottom: 0; }
+  [data-testid="stDialog"] > div { transform: scale(0.9) !important; transform-origin: top center; }
+}
+@media (max-height: 700px) { [data-testid="stDialog"] > div { transform: scale(0.8) !important; } }
+@media (max-height: 600px) { [data-testid="stDialog"] > div { transform: scale(0.7) !important; } }
+@media (max-height: 520px) { [data-testid="stDialog"] > div { transform: scale(0.6) !important; } }
+</style>"""
+
+
+def _is_silk() -> bool:
+    """The browser is Amazon Silk (Fire TV, Fire tablet, Echo Show): every one
+    of its user agents, the desktop one too, has "Silk/<version>"."""
+    return "Silk/" in (st.context.headers.get("User-Agent") or "")
+
+
 def mobile_css() -> None:
-    """The phone layout's CSS (`_MOBILE_CSS`); takes no space on the page."""
+    """The phone layout's CSS (`_MOBILE_CSS`), and Silk's (`_SILK_CSS`) in that
+    browser; takes no space on the page."""
     st.html(_MOBILE_CSS.replace("__PAGE_BG__", _page_bg()))
+    if _is_silk():
+        st.html(_SILK_CSS)
 
 
 def keep_screen_awake(enabled: bool) -> None:
