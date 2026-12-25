@@ -28,11 +28,16 @@ def smap(styled, func, **kwargs):
     except AttributeError:
         return styled.applymap(func, **kwargs)
 
+_ON_GREEN = "#0a3319"  # text on percentile_color's greens: 6:1 or better on each
+
+
 def percentile_color(pct: float) -> str:
     """CSS string for a red→white→green diverging color at the given percentile."""
     if pd.isna(pct):
         return ""
-    # Red(190,35,55) → White(255,255,255) → Green(25,135,60)
+    # Red(190,35,55) → White(255,255,255) → Green(95,195,125). The green stops
+    # short of a dark one so a single dark-green text reads on all of it: a
+    # deeper end made the text flip from black to white where neither did.
     if pct <= 50:
         t = pct / 50.0
         r = int(190 + t * (255 - 190))
@@ -40,10 +45,11 @@ def percentile_color(pct: float) -> str:
         b = int(55  + t * (255 - 55))
     else:
         t = (pct - 50) / 50.0
-        r = int(255 + t * (25  - 255))
-        g = int(255 + t * (135 - 255))
-        b = int(255 + t * (60  - 255))
-    # Text: whichever of white / near-black has the higher WCAG contrast ratio
+        r = int(255 + t * (95  - 255))
+        g = int(255 + t * (195 - 255))
+        b = int(255 + t * (125 - 255))
+        return f"background-color: #{r:02x}{g:02x}{b:02x}; color: {_ON_GREEN}"
+    # Text on red: whichever of white / near-black has the higher WCAG contrast ratio
     # against the cell (a fixed luminance cutoff left dark text on strong red).
     def _lin(c: int) -> float:
         c /= 255
@@ -1806,7 +1812,7 @@ def hex_or_none(v):
 
 
 # The play call's options, in the bar's order, with their colors.
-CALL_COLORS = {"Pass": "#4C78A8", "Run": "#F58518", "FG": "#54A24B", "Punt": "#8C8C8C"}
+CALL_COLORS = {"Pass": "#4C78A8", "Run": "#F58518", "FG": "#2E7D32", "Punt": "#8C8C8C"}
 
 
 def call_bar_html(shares: dict) -> str:
