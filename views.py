@@ -2284,7 +2284,7 @@ def _crew_format(col: str):
     base = col.split(" · ")[0]
     if base.endswith("iff %"):
         return lambda v: "—" if pd.isna(v) else f"{v:+.0%}".replace("-0%", "0%").replace("+0%", "0%")
-    if base in ("G", "Wk", "Flags", "On away", "On home", "Important"):
+    if base in ("G", "Season", "Wk", "Flags", "On away", "On home", "Important"):
         return lambda v: "—" if pd.isna(v) else f"{v:.0f}"
     if base in ("Avg importance", "Importance"):
         return lambda v: "—" if pd.isna(v) else f"{v:.2f}×"
@@ -2304,7 +2304,8 @@ def style_crew_table(df: pd.DataFrame, z: pd.DataFrame | None = None, crews: boo
 
 
 def style_crew_matrix(df: pd.DataFrame, z: pd.DataFrame, percent: bool):
-    """Crews × penalty types, downs or importance (referees.crew_matrix)."""
+    """Crews × penalty types, downs, importance or seasons, or a crew's
+    seasons side by side (referees.crew_matrix)."""
     fmt = _crew_format("Diff %" if percent else "Per game")
     return (_centered(df.rename(index=_nowrap).style).format(fmt)
             .apply(lambda s: [_crew_tint(v) for v in z[s.name]], axis=0))
@@ -2335,5 +2336,47 @@ def crew_deviation_figure(d: pd.DataFrame) -> go.Figure:
                      zeroline=False)
     fig.update_yaxes(fixedrange=True, showgrid=False)
     fig.update_layout(height=110 + 25 * len(d), margin=dict(l=8, r=8, t=8, b=8), dragmode=False,
+                      legend=dict(orientation="h", yanchor="bottom", y=1.0, x=0, title=None))
+    return fig
+
+
+_SEASON_DOT = "#1f9e89"  # one hue, stronger the newer the season: more or fewer flags is the axis
+
+
+def crew_seasons_figure(d: pd.DataFrame, together: str) -> go.Figure:
+    """Each crew's difference from its expected flags a season at a time, a
+    dot per season, on the range chance alone would give one season (±2
+    standard errors, its seasons' average). `d`: referees.by_season() rows of
+    one cell; its `together` rows are drawn as a bar across. Most flags over
+    first. No legend entry for the range (the caption says): a long one stacks
+    the seasons' on a phone."""
+    d = d.dropna(subset=["Diff %"]).assign(band=lambda x: 2 * x["SE"] / x["Expected"])
+    one, pooled = d[d["Season"] != together], d[d["Season"] == together]
+    tot = (pooled if len(pooled) else one).groupby("Crew")[["Flags", "Expected"]].sum()
+    order = list((tot["Flags"] / tot["Expected"]).sort_values().index)
+    band = one.groupby("Crew")["band"].mean().reindex(order)
+    hover = lambda x: [f"<b>{escape(c)}</b> · {s}<br>{n:.0f} flags in {g} games, {e:.1f} expected<br>{p:+.0%} "  # noqa: E731
+                       f"(chance: ±{b:.0%})" for c, s, n, g, e, p, b in
+                       zip(x["Crew"], x["Season"], x["Flags"], x["Games"], x["Expected"], x["Diff %"], x["band"])]
+    fig = go.Figure()
+    fig.add_bar(y=order, x=2 * band, base=-band, orientation="h", width=0.5, showlegend=False,
+                marker=dict(color="rgba(138, 143, 141, 0.22)", line_width=0), hoverinfo="skip")
+    seasons = sorted(one["Season"].unique())
+    r, g, b = _hex_rgb(_SEASON_DOT)
+    for i, s in enumerate(seasons):  # oldest first, so the newest is on top
+        x = one[one["Season"] == s]
+        alpha = 0.4 + 0.6 * (i / (len(seasons) - 1) if len(seasons) > 1 else 1)
+        fig.add_scatter(y=x["Crew"], x=x["Diff %"], mode="markers", name=s, hovertext=hover(x), hoverinfo="text",
+                        marker=dict(size=10, color=f"rgba({r}, {g}, {b}, {alpha:.2f})"))
+    if len(pooled):
+        fig.add_scatter(y=pooled["Crew"], x=pooled["Diff %"], mode="markers", name=together, hovertext=hover(pooled),
+                        hoverinfo="text", marker=dict(symbol="line-ns", size=17,
+                                                      line=dict(width=3, color=CREW_MORE)))
+    fig.add_vline(x=0, line=dict(color="rgba(138, 143, 141, 0.8)", width=1))
+    span = 1.08 * max(float(band.max()), float(d["Diff %"].abs().max()), 0.1) if len(d) else 1
+    fig.update_xaxes(range=[-span, span], tickformat="+.0%", title="Flags vs expected", fixedrange=True,
+                     zeroline=False)
+    fig.update_yaxes(fixedrange=True, showgrid=False, categoryorder="array", categoryarray=order)
+    fig.update_layout(height=130 + 25 * len(order), margin=dict(l=8, r=8, t=8, b=8), dragmode=False,
                       legend=dict(orientation="h", yanchor="bottom", y=1.0, x=0, title=None))
     return fig

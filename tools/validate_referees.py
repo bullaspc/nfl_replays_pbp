@@ -13,7 +13,9 @@ downloaded). Over each regular season it prints
 - how well each baseline expects a crew's second half of the season from the
   first, and whether adding the crew's own first-half rate helps;
 - how much of a crew's difference from the teams it officiated is there again
-  the next season, by type, situation and importance.
+  the next season, by type, situation and importance;
+- whether several seasons together (the page's Together) say more about a
+  referee's next one than the last alone, and the chance range they leave.
 """
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -170,6 +172,35 @@ def persistence(seasons: dict) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def pooling(seasons: dict, ks: tuple[int, ...] = (1, 3, 5)) -> pd.DataFrame:
+    """The correlation of a referee's difference over the last k seasons
+    together with the next season's, for the same referee-seasons whatever k
+    (max(ks) seasons before, all led), weighted by the expected flags; and the
+    average chance range (±2 SE, relative) of k seasons together."""
+    need, rows = max(ks), []
+    for col in DIMS:
+        d = crew_rows(seasons, ref.TEAMS, col).assign(var=lambda x: x["SE"] ** 2)
+        for cell, g in d.groupby("Cell", sort=False):
+            w = g.pivot(index="Crew", columns="season", values=["Flags", "Expected", "var"])
+            pairs = [(c, y) for y in sorted(seasons)[need:] for c in w.index[
+                w["Flags"].reindex(columns=range(y - need, y + 1)).notna().all(axis=1)]]
+            if len(pairs) < 20:
+                continue
+            f, e, v = (w[k] for k in ("Flags", "Expected", "var"))
+            yv = np.array([f.at[c, y] / e.at[c, y] - 1 for c, y in pairs])
+            wt = np.array([e.at[c, y] for c, y in pairs])
+            r = {"By": col or "", "Cell": cell, "n": len(pairs)}
+            for k in ks:
+                past = [(f.loc[c, y - k:y - 1].sum(), e.loc[c, y - k:y - 1].sum(), v.loc[c, y - k:y - 1].sum())
+                        for c, y in pairs]
+                x = np.array([a / b - 1 for a, b, _ in past])
+                cov = np.cov(x, yv, aweights=wt)
+                r[f"r, last {k}"] = cov[0, 1] / np.sqrt(cov[0, 0] * cov[1, 1])
+                r[f"±{k}"] = np.mean([2 * np.sqrt(s) / b for _, b, s in past])
+            rows.append(r)
+    return pd.DataFrame(rows)
+
+
 def main(first: int, last: int, local: str | None = None) -> None:
     table = ref.leverage_table()
     years = list(range(first, last + 1))
@@ -204,6 +235,8 @@ def main(first: int, last: int, local: str | None = None) -> None:
     halves(seasons)
     print("\nA crew's difference from the teams it officiated, next season's on this one's")
     print(persistence(seasons).round(3).to_string(index=False))
+    print("\nThe last k seasons together: r with the next season, and their chance range")
+    print(pooling(seasons).round(2).to_string(index=False))
 
 
 if __name__ == "__main__":

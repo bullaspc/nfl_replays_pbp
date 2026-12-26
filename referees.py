@@ -14,6 +14,11 @@ the teams it officiated (how often each one is flagged, and its opponents
 are, in the games other crews called), the league this season (other crews'
 games) or last, or the same crew last season.
 
+Several seasons can count as one (`together()`) for a bigger sample, or be
+set side by side (`by_season()`). Together, each season is still held against
+its own teams' and league's rates, and only then added up: teams, rules and
+the league's flag rate change from year to year.
+
 Importance is the moment's leverage: how much a snap in that situation (clock,
 win probability, down) usually moves the win probability, as a multiple of the
 average snap (models/leverage.csv, tools/build_leverage_table.py). It's known
@@ -202,7 +207,7 @@ class SeasonFlags:
     """A season reduced to what the crews' tables count."""
     flags: pd.DataFrame  # one row per flag (FLAG_COLS)
     snaps: pd.DataFrame  # game_id, Situation, Importance → n snaps
-    games: pd.DataFrame  # by game_id: week, postseason, home, away, crew
+    games: pd.DataFrame  # by game_id: season, week, postseason, home, away, crew
 
 
 _NOT_A_SNAP = r"Timeout|END |GAME|Two-Minute|\*\* |The game has been"
@@ -239,7 +244,7 @@ def season_flags(pbp: pd.DataFrame, crews: pd.Series, table: pd.DataFrame) -> Se
     first = alone & ~f["_i"].where(alone).duplicated()
     f["swing"] = f["wpa"].abs().where(first)
 
-    games = p.groupby("game_id").agg(week=("week", "first"), season_type=("season_type", "first"),
+    games = p.groupby("game_id").agg(season=("season", "first"), week=("week", "first"), season_type=("season_type", "first"),
                                      home=("home_team", "first"), away=("away_team", "first"))
     games["postseason"] = games.pop("season_type").eq("POST")
     games["crew"] = crews.reindex(games.index)
@@ -263,6 +268,16 @@ def select(s: SeasonFlags, weeks: tuple[int, int] | None = None, accepted_only: 
     return SeasonFlags(f, s.snaps[s.snaps["game_id"].isin(g.index)], g)
 
 
+def together(seasons: list[SeasonFlags]) -> SeasonFlags:
+    """Several seasons (`select()`) as one; `_expected()` still holds each
+    against its own rates."""
+    if len(seasons) == 1:
+        return seasons[0]
+    return SeasonFlags(pd.concat([s.flags for s in seasons], ignore_index=True),
+                       pd.concat([s.snaps for s in seasons], ignore_index=True),
+                       pd.concat([s.games for s in seasons]))
+
+
 # ---------- Expected flags ----------
 TOTAL = "All flags"
 DIMENSIONS = {"Penalty type": "Family", "Down and distance": "Situation", "Importance": "Importance"}
@@ -270,6 +285,7 @@ CELLS = {"Family": list(FAMILIES), "Situation": SITUATIONS, "Importance": list(I
 TEAMS, LEAGUE, LEAGUE_LAST, CREW_LAST = ("Teams officiated", "League this season", "League last season",
                                          "Same crew last season")
 BASELINES = [TEAMS, LEAGUE, LEAGUE_LAST, CREW_LAST]
+FROM_LAST = (LEAGUE_LAST, CREW_LAST)  # the ones that need the season before
 # How many expected flags at the league's rate a team's own count is blended
 # with, by dimension (None: every flag): teams differ far less than their raw
 # counts look like. And how much more a game's flags vary than independent
@@ -340,21 +356,44 @@ def _team_expected(now: _Counts, mine: np.ndarray, prior: float) -> tuple[np.nda
 
 
 def _expected(cur: _Counts, prev: _Counts | None, baseline: str, crew: str, col: str | None):
-    """`_team_expected`'s (expected, flags behind it) for any of `BASELINES`;
-    None where it can't say: no last season, or no such crew in it."""
+    """(expected flags per game, side and cell in `crew`'s games, the
+    variance per cell that the baseline's own rate brings to their sum) for
+    any of `BASELINES`; None where it can't say: no last season, or no such
+    crew in it. With several seasons in `cur` (`together()`), the ones that
+    use this season's other games take each season's own."""
+    def rate_var(exp: np.ndarray, base: np.ndarray) -> np.ndarray:
+        # A rate from `base` flags is off by 1 / base of its square.
+        return np.divide(exp.sum((0, 1)) ** 2, base, out=np.zeros(len(base)), where=base > 0)
+
     mine = cur.games["crew"].to_numpy() == crew
-    if baseline == TEAMS:
-        return _team_expected(cur, mine, TEAM_PRIOR_FLAGS[col]) if (~mine).any() else None
-    src = cur if baseline == LEAGUE else prev
-    if src is None:
-        return None
-    rows = (~mine if baseline == LEAGUE else np.ones(len(src.games), bool) if baseline == LEAGUE_LAST
-            else src.games["crew"].to_numpy() == crew)
-    if rows.sum() < (MIN_GAMES if baseline == CREW_LAST else 1):
-        return None
-    base = src.flags[rows].sum((0, 1))
-    per = cur.snaps[mine] * _rate(base, src.snaps[rows].sum(0)) / 2
-    return np.stack([per, per], axis=1), base
+    if baseline in FROM_LAST:
+        if prev is None:
+            return None
+        rows = (prev.games["crew"].to_numpy() == crew if baseline == CREW_LAST
+                else np.ones(len(prev.games), bool))
+        if rows.sum() < (MIN_GAMES if baseline == CREW_LAST else 1):
+            return None
+        base = prev.flags[rows].sum((0, 1))
+        per = cur.snaps[mine] * _rate(base, prev.snaps[rows].sum(0)) / 2
+        exp = np.stack([per, per], axis=1)
+        return exp, rate_var(exp, base)
+
+    season = cur.games["season"].to_numpy()
+    exp, var = np.zeros((mine.sum(), *cur.flags.shape[1:])), np.zeros(cur.flags.shape[2])
+    for y in np.unique(season[mine]):
+        s = season == y
+        one, m = _Counts(cur.games[s], cur.flags[s], cur.snaps[s]), mine[s]
+        if m.all():
+            return None
+        if baseline == TEAMS:
+            e, base = _team_expected(one, m, TEAM_PRIOR_FLAGS[col])
+        else:
+            base = one.flags[~m].sum((0, 1))
+            per = one.snaps[m] * _rate(base, one.snaps[~m].sum(0)) / 2
+            e = np.stack([per, per], axis=1)
+        exp[season[mine] == y] = e
+        var += rate_var(e, base)
+    return exp, var
 
 
 COMPARE_COLS = ["Crew", "Cell", "Games", "Flags", "Snaps", "Expected", "SE", "z", "Diff %"]
@@ -379,10 +418,9 @@ def compare(now: SeasonFlags, last: SeasonFlags | None, baseline: str, col: str 
         if got is None:
             exp = se = np.full(len(cells), np.nan)
         else:
-            exp, base = got[0].sum((0, 1)), got[1]
-            # The crew's count at the expected rate, plus the rate's own error
-            # (relative variance 1 / the flags behind it).
-            se = np.sqrt(phi * (exp + np.divide(exp ** 2, base, out=np.zeros(len(cells)), where=base > 0)))
+            # The crew's count at the expected rate, plus the rate's own error.
+            exp = got[0].sum((0, 1))
+            se = np.sqrt(phi * (exp + got[1]))
         ok = se > 0
         out.append(pd.DataFrame({
             "Crew": crew, "Cell": cells, "Games": int(mine.sum()), "Flags": obs, "Snaps": cur.snaps[mine].sum(0),
@@ -390,6 +428,23 @@ def compare(now: SeasonFlags, last: SeasonFlags | None, baseline: str, col: str 
             "z": np.divide(obs - exp, se, out=np.full(len(cells), np.nan), where=ok),
             "Diff %": np.divide(obs - exp, exp, out=np.full(len(cells), np.nan), where=ok)}))
     return pd.concat(out, ignore_index=True) if out else pd.DataFrame(columns=COMPARE_COLS)
+
+
+TOGETHER = "Together"
+
+
+def by_season(parts: dict[int, tuple[SeasonFlags, SeasonFlags | None]], pooled: SeasonFlags | None, baseline: str,
+              col: str | None = None, cells: list[str] | None = None) -> pd.DataFrame:
+    """`compare()` a season at a time (`parts`: season → its flags and the
+    season's before), with a Season column, newest first, then `pooled`
+    (None: left out) as `TOGETHER`. A crew's season of fewer than
+    `MIN_GAMES` games is left out."""
+    out = [compare(now, last, baseline, col, cells).assign(Season=str(y))
+           for y, (now, last) in sorted(parts.items(), reverse=True)]
+    if pooled is not None:
+        out.append(compare(pooled, None, baseline, col, cells).assign(Season=TOGETHER))
+    d = pd.concat(out, ignore_index=True)
+    return d[d["Games"] >= MIN_GAMES].reset_index(drop=True)
 
 
 def verdict(z: float, expected: float) -> str:
@@ -447,16 +502,23 @@ def crew_table(now: SeasonFlags, last: SeasonFlags | None, baseline: str) -> tup
 MATRIX_VIEWS = {"Difference %": "Diff %", "Flags per game": "per game", "Expected per game": "expected"}
 
 
-def crew_matrix(d: pd.DataFrame, view: str) -> tuple[pd.DataFrame, pd.DataFrame]:
+def crew_matrix(d: pd.DataFrame, view: str, rows: str = "Crew",
+                columns: str = "Cell") -> tuple[pd.DataFrame, pd.DataFrame]:
     """`compare()` as crews × cells, (the `MATRIX_VIEWS` numbers, the z that
-    color them), the crews most over their expected flags first."""
-    cells = list(dict.fromkeys(d["Cell"]))
+    color them), the crews most over their expected flags first. `rows` and
+    `columns` swap in Season for `by_season()`: one cell's crews × seasons, or
+    one crew's cells × seasons, which keep their order."""
+    cells = list(dict.fromkeys(d[columns]))
     v = {"Diff %": d["Diff %"], "per game": d["Flags"] / d["Games"], "expected": d["Expected"] / d["Games"]}[
         MATRIX_VIEWS[view]]
     wide = d.assign(v=v, zz=judged_z(d))
-    tot = d.groupby("Crew")[["Flags", "Expected"]].sum()
-    order = (tot["Flags"] / tot["Expected"].where(tot["Expected"] > 0)).sort_values(ascending=False).index
-    v, z = (wide.pivot(index="Crew", columns="Cell", values=c).loc[order, cells].rename_axis(columns=None)
+    if rows == "Crew":
+        tot = d.dropna(subset=["Expected"]).groupby("Crew")[["Flags", "Expected"]].sum()
+        order = (tot["Flags"] / tot["Expected"].where(tot["Expected"] > 0)).reindex(
+            d["Crew"].unique()).sort_values(ascending=False).index
+    else:
+        order = list(dict.fromkeys(d[rows]))
+    v, z = (wide.pivot(index=rows, columns=columns, values=c).loc[order, cells].rename_axis(columns=None)
             for c in ("v", "zz"))
     return v, z
 
@@ -464,15 +526,17 @@ def crew_matrix(d: pd.DataFrame, view: str) -> tuple[pd.DataFrame, pd.DataFrame]
 RARE = "Rarer fouls"
 
 
-def fold_rare(now: SeasonFlags, last: SeasonFlags | None) -> tuple[SeasonFlags, SeasonFlags | None, list[str]]:
-    """Both with the fouls a crew sees less than half of `MIN_EXPECTED` of,
-    on average, as one `RARE` type; and the types left, the most called first."""
-    n = now.flags["Type"].value_counts()
-    keep = list(n.index[n >= MIN_EXPECTED / 2 * max(now.games["crew"].nunique(), 1)])
+def fold_rare(parts: list[tuple[SeasonFlags, SeasonFlags | None]]) -> tuple[list, list[str]]:
+    """`parts` ((flags, the season's before) pairs) with the fouls a crew
+    sees less than half of `MIN_EXPECTED` of in one, on average, as one
+    `RARE` type; and the types left, the most called first."""
+    n = pd.concat([now.flags["Type"] for now, _ in parts]).value_counts()
+    crews = sum(now.games["crew"].nunique() for now, _ in parts)
+    keep = list(n.index[n >= MIN_EXPECTED / 2 * max(crews, 1)])
 
-    def fold(s: SeasonFlags) -> SeasonFlags:
-        return replace(s, flags=s.flags.assign(Type=s.flags["Type"].where(s.flags["Type"].isin(keep), RARE)))
-    return fold(now), fold(last) if last is not None else None, keep + ([RARE] if len(n) > len(keep) else [])
+    def fold(s: SeasonFlags | None) -> SeasonFlags | None:
+        return s and replace(s, flags=s.flags.assign(Type=s.flags["Type"].where(s.flags["Type"].isin(keep), RARE)))
+    return [(fold(now), fold(last)) for now, last in parts], keep + ([RARE] if len(n) > len(keep) else [])
 
 
 def crew_detail(d: pd.DataFrame, crews: list[str]) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -494,22 +558,28 @@ def crew_detail(d: pd.DataFrame, crews: list[str]) -> tuple[pd.DataFrame, pd.Dat
     return flat(parts), flat(zs)
 
 
+def _one_season(now: SeasonFlags) -> bool:
+    return now.games["season"].nunique() <= 1
+
+
 def crew_games(now: SeasonFlags, last: SeasonFlags | None, baseline: str, crew: str) -> pd.DataFrame:
     """The games a crew worked, in order: flags against the expected, on each
-    team, in important moments, and the win probability its calls moved."""
+    team, in important moments, and the win probability its calls moved.
+    Several seasons: newest first, with a Season column."""
     cur = _counts(now, None, [TOTAL])
     prev = _counts(last, None, [TOTAL]) if last is not None else None
     mine = cur.games["crew"].to_numpy() == crew
     g, n = cur.games[mine], cur.flags[mine][:, :, 0]
     got = _expected(cur, prev, baseline, crew, None)
     f = now.flags[now.flags["game_id"].isin(g.index)]
-    return pd.DataFrame({
-        "Wk": g["week"].astype(int), "Game": g["away"] + " @ " + g["home"],
+    out = pd.DataFrame({
+        "Season": g["season"].astype(int), "Wk": g["week"].astype(int), "Game": g["away"] + " @ " + g["home"],
         "Flags": n.sum(1).astype(int), "Expected": np.nan if got is None else got[0][:, :, 0].sum(1),
         "On away": n[:, 1].astype(int), "On home": n[:, 0].astype(int),
         "Important": f["Importance"].isin(IMPORTANT).groupby(f["game_id"]).sum().reindex(g.index).fillna(0).astype(int),
         "WP swing": 100 * f.groupby("game_id")["swing"].sum().reindex(g.index).fillna(0),
-    }).sort_values(["Wk", "Game"]).reset_index(drop=True)
+    }).sort_values(["Season", "Wk", "Game"], ascending=[False, True, True]).reset_index(drop=True)
+    return out.drop(columns="Season") if _one_season(now) else out
 
 
 CALL_SORTS = {"Win probability swing": "swing", "Importance of the moment": "leverage"}
@@ -518,18 +588,19 @@ CALL_SORTS = {"Win probability swing": "swing", "Importance of the moment": "lev
 def biggest_calls(now: SeasonFlags, crew: str | None, sort: str, n: int = 15) -> pd.DataFrame:
     """A crew's (None: every crew's) flags with the largest swing, or at the
     most important moments."""
-    f = now.flags.join(now.games[["week", "home", "away", "crew"]], on="game_id")
+    f = now.flags.join(now.games[["season", "week", "home", "away", "crew"]], on="game_id")
     if crew is not None:
         f = f[f["crew"] == crew]
     f = f.dropna(subset=[CALL_SORTS[sort]]).nlargest(n, CALL_SORTS[sort])
     down = [f"{int(d)} & {int(t)}" if pd.notna(d) else "—" for d, t in zip(f["down"], f["ydstogo"])]
-    return pd.DataFrame({
-        "Wk": f["week"].astype(int), "Game": f["away"] + " @ " + f["home"], "Crew": f["crew"],
+    out = pd.DataFrame({
+        "Season": f["season"].astype(int), "Wk": f["week"].astype(int), "Game": f["away"] + " @ " + f["home"], "Crew": f["crew"],
         "Clock": [f"{period_label(int(q))} {t}" if isinstance(t, str) else period_label(int(q))
                   for q, t in zip(f["qtr"], f["time"])],
         "Down": down, "Flag on": f["team"], "Penalty": f["Type"], "Result": f["How"].str.capitalize(),
         "Importance": f["leverage"], "WP swing": 100 * f["swing"], "Description": f["desc"],
     }).reset_index(drop=True)
+    return out.drop(columns="Season") if _one_season(now) else out
 
 
 # ---------- Crews ----------
@@ -576,7 +647,8 @@ def load_officials() -> pd.DataFrame:
     return leagues._side_load(_read_officials, leagues.nflverse_stamp("officials"), empty=pd.DataFrame)
 
 
-@st.cache_data(max_entries=6, show_spinner=False)
+# Every season the page can show, and the one before the first: about 1 MB each.
+@st.cache_data(max_entries=20, show_spinner=False)
 def _season(season: int, stamp: str, officials_stamp: str, _officials: pd.DataFrame,
             _table: pd.DataFrame) -> SeasonFlags:
     pbp = leagues.nflverse_pbp_retry(season, SOURCE_COLS)
@@ -585,10 +657,13 @@ def _season(season: int, stamp: str, officials_stamp: str, _officials: pd.DataFr
 
 def load_season(season: int, stamp: str) -> SeasonFlags:
     """The season's flags, snaps and crews, kept until nflverse rebuilds
-    either file. Raises leagues.GameLoadError. Without the officials file,
-    the schedule's referees stand in, and that isn't kept once it's back."""
+    either file (a finished season's for good: several can be on the page).
+    Raises leagues.GameLoadError. Without the officials file, the schedule's
+    referees stand in, and that isn't kept once it's back."""
     officials = load_officials()
-    have = leagues.nflverse_stamp("officials") if not officials.empty else "none"
+    final = leagues.NFL.season_final(season)
+    stamp = "final" if final else stamp
+    have = "none" if officials.empty else "final" if final else leagues.nflverse_stamp("officials")
     try:
         return _season(season, stamp, have, officials, leverage_table())
     except leagues.SeasonNotPublished as e:
