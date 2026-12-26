@@ -55,6 +55,11 @@ PAGES = {
         "How many flags each NFL referee crew throws by penalty type, down and "
         "distance and importance, against the league, last season or the teams it had.",
     ),
+    "/Mock_draft": (
+        "2027 NFL mock draft consensus: rounds 1 to 3 from every analyst",
+        "The 2027 NFL draft by consensus: each prospect's projected pick, round and "
+        "likeliest team from many mock drafts, weighted by the analyst's reputation.",
+    ),
 }
 
 
