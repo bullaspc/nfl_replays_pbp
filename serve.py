@@ -50,6 +50,11 @@ PAGES = {
         "The rest of the NFL and college football season simulated 10,000 times: "
         "playoff and title odds, projected standings, brackets and draft order.",
     ),
+    "/Referee_crews": (
+        "NFL referee crew stats: penalties by type, down and importance",
+        "How many flags each NFL referee crew throws by penalty type, down and "
+        "distance and importance, against the league, last season or the teams it had.",
+    ),
 }
 
 

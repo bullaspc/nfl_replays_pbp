@@ -2259,3 +2259,81 @@ def full_bracket_html(rounds: list[list[dict]], names: dict[str, str], logos: di
                     "<div style='flex:1;display:flex;flex-direction:column;justify-content:space-around'>"
                     + "".join(boxes) + "</div></div>")
     return "<div style='display:flex;gap:0.75rem;overflow-x:auto'>" + "".join(cols) + "</div>"
+
+
+# ---------- Referee crews ----------
+# More flags than expected in orange, fewer in blue (neither is good or bad),
+# stronger with how far past chance the difference is; none within chance.
+CREW_MORE, CREW_FEWER = MATCHUP_TINTS
+
+
+def _crew_tint(z) -> str:
+    """The background of a difference `z` standard errors from expected;
+    grey text where there's too little to judge (NaN)."""
+    if pd.isna(z):
+        return "color: #8a8f8d"
+    if abs(z) < 1:
+        return ""
+    h = CREW_MORE if z > 0 else CREW_FEWER
+    r, g, b = _hex_rgb(h)
+    bold = "; font-weight: 600" if abs(z) >= 2 else ""
+    return f"background-color: rgba({r}, {g}, {b}, {0.12 + 0.2 * min(abs(z) - 1, 2):.2f}){bold}"
+
+
+def _crew_format(col: str):
+    base = col.split(" · ")[0]
+    if base.endswith("iff %"):
+        return lambda v: "—" if pd.isna(v) else f"{v:+.0%}".replace("-0%", "0%").replace("+0%", "0%")
+    if base in ("G", "Wk", "Flags", "On away", "On home", "Important"):
+        return lambda v: "—" if pd.isna(v) else f"{v:.0f}"
+    if base in ("Avg importance", "Importance"):
+        return lambda v: "—" if pd.isna(v) else f"{v:.2f}×"
+    return lambda v: "—" if pd.isna(v) else f"{v:.1f}"
+
+
+def style_crew_table(df: pd.DataFrame, z: pd.DataFrame | None = None, crews: bool = False):
+    """Any of the referee crews' tables: numbers by their column's name, the
+    columns `z` has tinted by it. `crews`: the rows are crews."""
+    nums = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
+    if crews:  # st.table ignores format_index, so the names themselves
+        df = df.rename(index=_nowrap)
+    styled = _centered(df.style).format({c: _crew_format(c) for c in nums})
+    for c in (z.columns if z is not None else ()):
+        styled = styled.apply(lambda s, zc=z[c]: [_crew_tint(v) for v in zc], subset=[c])
+    return styled
+
+
+def style_crew_matrix(df: pd.DataFrame, z: pd.DataFrame, percent: bool):
+    """Crews × penalty types, downs or importance (referees.crew_matrix)."""
+    fmt = _crew_format("Diff %" if percent else "Per game")
+    return (_centered(df.rename(index=_nowrap).style).format(fmt)
+            .apply(lambda s: [_crew_tint(v) for v in z[s.name]], axis=0))
+
+
+def crew_deviation_figure(d: pd.DataFrame) -> go.Figure:
+    """Each crew's difference from its expected flags as a dot on the range
+    chance alone would give it (±2 standard errors), most flags over first.
+    `d`: referees.compare() rows of one cell."""
+    d = d.dropna(subset=["Diff %"]).sort_values("Diff %")
+    band = 2 * d["SE"] / d["Expected"]
+    past = d["z"].abs() >= 2
+    color = np.where(~past, "#8a8f8d", np.where(d["z"] > 0, CREW_MORE, CREW_FEWER))
+    hover = [f"<b>{escape(c)}</b><br>{n:.0f} flags in {g} games, {e:.1f} expected<br>{p:+.0%} "
+             f"(chance: ±{b:.0%})" for c, n, g, e, p, b in
+             zip(d["Crew"], d["Flags"], d["Games"], d["Expected"], d["Diff %"], band)]
+    fig = go.Figure()
+    fig.add_bar(y=d["Crew"], x=2 * band, base=-band, orientation="h", width=0.5, name="What chance alone gives",
+                marker=dict(color="rgba(138, 143, 141, 0.22)", line_width=0), hoverinfo="skip")
+    fig.add_scatter(y=d["Crew"], x=d["Diff %"], mode="markers", name="Crew", showlegend=False,
+                    marker=dict(size=11, color=color), hovertext=hover, hoverinfo="text")
+    # The legend's dots, in the reading order of the axis.
+    for name, c in (("Clearly fewer", CREW_FEWER), ("Within chance", "#8a8f8d"), ("Clearly more", CREW_MORE)):
+        fig.add_scatter(y=[None], x=[None], mode="markers", name=name, marker=dict(size=11, color=c))
+    fig.add_vline(x=0, line=dict(color="rgba(138, 143, 141, 0.8)", width=1))
+    span = 1.08 * max(float(band.max()), float(d["Diff %"].abs().max()), 0.1) if len(d) else 1
+    fig.update_xaxes(range=[-span, span], tickformat="+.0%", title="Flags vs expected", fixedrange=True,
+                     zeroline=False)
+    fig.update_yaxes(fixedrange=True, showgrid=False)
+    fig.update_layout(height=110 + 25 * len(d), margin=dict(l=8, r=8, t=8, b=8), dragmode=False,
+                      legend=dict(orientation="h", yanchor="bottom", y=1.0, x=0, title=None))
+    return fig
