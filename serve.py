@@ -60,6 +60,11 @@ PAGES = {
         "The 2027 NFL draft by consensus: each prospect's projected pick, round and "
         "likeliest team from many mock drafts, weighted by the analyst's reputation.",
     ),
+    "/Ask_the_data": (
+        "Ask the data: NFL & college football history, answered with stats",
+        "Ask any football question in plain words, from Tom Brady's worst game by EPA "
+        "to the biggest upsets, and get the answer from decades of play-by-play data.",
+    ),
 }
 
 

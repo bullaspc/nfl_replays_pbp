@@ -113,7 +113,7 @@ def _call(client: anthropic.Anthropic, p: Provider, **kw):
     except anthropic.APIConnectionError:
         raise SummaryError(f"Couldn't reach {p.base_url}.") from None
     if resp.stop_reason == "refusal":
-        raise SummaryError("The model declined to write this summary.")
+        raise SummaryError("The model declined to answer.")
     return resp
 
 
@@ -797,8 +797,20 @@ def _agent(ctx: GameContext, provider: Provider, system: str, prompt: str, progr
     text, at most `max_turns` calls. `statuses` are the progress lines for the
     first, middle and last call; `who` prefixes each lookup step ("Sam: ...").
     Returns (text, model, tools used)."""
+    return tool_loop(provider, system, prompt, progress, max_turns, statuses, what,
+                     tools=_tools(ctx, strict=provider.is_claude),
+                     run=lambda name, args: _run_tool(ctx, name, args),
+                     describe=describe_lookup, who=who)
+
+
+def tool_loop(provider: Provider, system: str, prompt: str, progress: Progress, max_turns: int,
+              statuses: tuple[str, str, str], what: str, tools: list[dict],
+              run: Callable[[str, dict], str], describe: Callable[[str, dict], str],
+              who: str = "") -> tuple[str, str, list[str]]:
+    """`_agent()`'s loop over any set of tools (ask_data.py's too): `run`
+    answers a tool call, raising to send the model an error, and `describe`
+    is its progress line."""
     client = _client(provider)
-    tools = _tools(ctx, strict=provider.is_claude)
     messages: list[dict] = [{"role": "user", "content": prompt}]
     used: list[str] = []
     for turn in range(max_turns):
@@ -815,10 +827,10 @@ def _agent(ctx: GameContext, provider: Provider, system: str, prompt: str, progr
         results = []
         for c in calls:
             used.append(c.name)
-            step = describe_lookup(c.name, dict(c.input or {}))
+            step = describe(c.name, dict(c.input or {}))
             progress.status = f"{who}: {step}" if who else step
             try:
-                out, err = _run_tool(ctx, c.name, dict(c.input or {})), False
+                out, err = run(c.name, dict(c.input or {})), False
             except KeyError as e:  # bad arguments: tell the model, let it retry
                 out, err = f"Missing argument {e}.", True
             except Exception as e:
