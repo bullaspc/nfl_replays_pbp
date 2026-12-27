@@ -1,13 +1,15 @@
 """
 The Ask the data page: a question about football history in plain words,
 answered by an agent (Kimi by default) that queries the published datasets
-with SQL, with the table and the queries behind the answer.
+with SQL, with the table behind the answer. The page is public, so it never
+shows the SQL.
 
 No data loading or agent logic of its own: ask_data.py has the tables, the
 sandbox and the prompt. The flow is the AI summary's: a callback records the
 question, the first run to get here hands it to a worker thread, and a
 polling fragment collects the answer, so no rerun can drop it.
 """
+import logging
 import os
 import time
 
@@ -89,7 +91,7 @@ def _clear() -> None:
     st.session_state.pop("_ask_error", None)
 
 
-def _exchange(e: ask_data.Exchange, n: int) -> None:
+def _exchange(e: ask_data.Exchange) -> None:
     with st.chat_message("user", avatar="🗣️"):
         st.markdown(e.question)
     with st.chat_message("assistant", avatar="🔎"):
@@ -99,12 +101,6 @@ def _exchange(e: ask_data.Exchange, n: int) -> None:
             st.dataframe(r.df, hide_index=True, width="stretch")
             if r.more:
                 st.caption(f"The first {ask_data.SHOWN_ROWS} rows.")
-        if e.results:
-            with st.expander(f"How it was found ({len(e.results)} "
-                             f"{'query' if len(e.results) == 1 else 'queries'})", key=f"_ask_sql_{league.key}_{n}"):
-                for r in e.results:
-                    st.caption(f"{r.title} · {len(r.df)}{'+' if r.more else ''} rows")
-                    st.code(r.sql, language="sql", wrap_lines=True)
         st.caption(e.model)
 
 
@@ -130,8 +126,8 @@ if not talk and job is None:
     with st.container(horizontal=True):
         for i, q in enumerate(EXAMPLES[league.key]):
             st.button(q, key=f"_ask_ex_{league.key}_{i}", on_click=_request, args=(q,))
-for i, e in enumerate(talk):
-    _exchange(e, i)
+for e in talk:
+    _exchange(e)
 
 
 @st.fragment(run_every=_POLL_SECS if job is not None else None)
@@ -142,9 +138,12 @@ def _answer() -> None:
         try:
             res = job["future"].result()
         except Exception as e:  # SummaryError, or anything the worker didn't expect
+            if not isinstance(e, game_summary.SummaryError):  # its text can quote a query or a path: the log only
+                logging.getLogger(__name__).error("Ask the data failed", exc_info=e)
             st.session_state["_ask_error"] = {
                 "league": job["league"], "question": job["question"],
-                "text": str(e) if isinstance(e, game_summary.SummaryError) else f"The question failed: {e}"}
+                "text": (str(e) if isinstance(e, game_summary.SummaryError) else
+                         "Something went wrong with this question. Try again, or word it differently.")}
         else:
             talks = st.session_state["_ask_talks"]
             st.session_state["_ask_talks"] = {
@@ -175,8 +174,8 @@ if talk and job is None:
 st.chat_input("Ask about any player, team, game or season", key="_ask_box",
               max_chars=ask_data.QUESTION_MAX_CHARS, disabled=job is not None,
               on_submit=lambda: _request(st.session_state.get("_ask_box") or ""))
-st.caption("An AI writes the queries and the answer, so check the table and the SQL when it matters. Data: nflverse, "
+st.caption("An AI finds and writes the answer, so check it against the table when it matters. Data: nflverse, "
            "with FTN Data's charting (CC-BY-SA 4.0), Pro Football Reference's and Over The Cap's tables."
            if league is leagues.NFL else
-           "An AI writes the queries and the answer, so check the table and the SQL when it matters. "
+           "An AI finds and writes the answer, so check it against the table when it matters. "
            "Data: sportsdataverse, from ESPN's feed.")
