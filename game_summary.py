@@ -828,7 +828,8 @@ def tool_loop(provider: Provider, system: str, prompt: str, progress: Progress, 
         for c in calls:
             used.append(c.name)
             step = describe(c.name, dict(c.input or {}))
-            progress.status = f"{who}: {step}" if who else step
+            step = f"{who}: {step}" if who else step
+            progress.status = step
             try:
                 out, err = run(c.name, dict(c.input or {})), False
             except KeyError as e:  # bad arguments: tell the model, let it retry
@@ -837,7 +838,7 @@ def tool_loop(provider: Provider, system: str, prompt: str, progress: Progress, 
                 out, err = f"Error: {e}", True
             results.append({"type": "tool_result", "tool_use_id": c.id,
                             "content": out, "is_error": err})
-            progress.steps.append(progress.status)
+            progress.steps.append(step)  # not .status: a tool may report its own progress there
         if turn == max_turns - 2:
             results.append({"type": "text", "text": "That's all the lookups available. "
                             f"Write the {what} now from what you have."})

@@ -697,7 +697,7 @@ PROMPT = """You are a football historian with a SQL database, inside a football 
 You have one tool, run_sql: one DuckDB SELECT over the {league} tables below. The season under way is {latest}; the data has every finished game{hidden}.
 
 How to work:
-- Every number, game and player you state must come from a query result in this conversation. Never answer from what you remember, even when you're sure; if the data can't answer (another sport, news, opinions, seasons before the tables start), say so in a sentence and offer the closest thing it can answer.
+- Every number, game and player you state must come from a query result in this conversation. Never answer from what you remember, even when you're sure, and never add it as an aside: no records, titles, nicknames, reputations or games the queries didn't return. Where the tables' start matters, say "since {first}" and don't name what came before. If the data can't answer (another sport, news, opinions, seasons before the tables start), say so in a sentence and offer the closest thing it can answer.
 - Pick the smallest table that answers the question: the per-game tables before plays. Do the counting, ranking and averaging in SQL, not in your head.
 - Find players with ILIKE on the full name. If a name could be more than one player, check who they are first, and say whom you took.
 - Read the question the way a fan means it. "Game", "ever" and "career" include the playoffs unless they say otherwise; "season" stats are regular season. Ranking players or games by a rate, or by the worst total, needs a sensible minimum (say, 10 attempts for a quarterback's game), or the list fills with cameos: say which one you used.
@@ -710,7 +710,7 @@ Tables:
 
 Terms: EPA is expected points added by a play, from the offense's side; a defense wants it low. A game's total EPA for a player is the sum over his plays. CPOE is completion percentage over expected. Weeks: {weeks}
 
-{notes}Then answer in Markdown, in the language the question was asked in, in 40 to 120 words: the answer itself in the first sentence with its number in bold, then what puts it in context (the runner-up, the final score, how unusual it is). State the assumption you made if it changes the answer. Don't repeat the table, show SQL or describe your steps. A question that has nothing to do with football gets one polite sentence back."""
+{notes}Then answer in Markdown, in the language the question was asked in, in 40 to 120 words: the answer itself in the first sentence with its number in bold, then what puts it in context (the runner-up, the final score, how unusual it is). Settle every number before you write: the answer is the finished text, without corrections or second thoughts in it. State the assumption you made if it changes the answer. Don't repeat the table, show SQL or describe your steps. A question that has nothing to do with football gets one polite sentence back."""
 
 _WEEKS = {"NFL": "the playoffs follow the regular season's last week (17 until 2020, 18 since). Abbreviations are "
                  "today's, moved teams included (LV, LAC, LA for the Rams).",
@@ -760,7 +760,7 @@ def system_prompt(league: str, latest: int, hidden: dict[int, int] | None = None
         note = ("The fan hasn't watched some games yet, so they're left out of the tables: "
                 + "; ".join(f"season {s} from week {w} on" for s, w in sorted(hidden.items()))
                 + ". Never guess at or mention their results; say the numbers stop there if it matters.\n\n")
-    return PROMPT.format(league={"NFL": "NFL", "CFB": "college football"}[league], latest=latest,
+    return PROMPT.format(league={"NFL": "NFL", "CFB": "college football"}[league], latest=latest, first=FIRST_SEASON[league],
                          hidden=" up to now" if not hidden else " but the ones named below",
                          tables=tables, weeks=_WEEKS[league], notes=note)
 
