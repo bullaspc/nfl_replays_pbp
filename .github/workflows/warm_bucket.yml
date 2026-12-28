@@ -1,0 +1,51 @@
+# Keeps the app's bucket (bucket.py) filled with the Ask the data page's
+# files, so a new Cloud Run instance copies them instead of building them. A
+# run that finds everything there ends in about a minute. Off until the
+# repository variable DATA_BUCKET names the bucket (README.md, "Share files
+# between instances"). Signs in as deploy.yml does: no key is stored here.
+name: Warm bucket
+
+on:
+  schedule:
+    - cron: "41 */3 * * *"
+  push:
+    branches: [main]
+    paths: [ask_data.py, bucket.py, cfb_feed.py, tools/warm_bucket.py, .github/workflows/warm_bucket.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: warm-bucket
+  cancel-in-progress: false
+
+jobs:
+  warm:
+    if: vars.DATA_BUCKET != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        league: [NFL, CFB]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/1028320200836/locations/global/workloadIdentityPools/github/providers/bullaspc
+          service_account: run-deployer@tennis-predictor-appsimone.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Fill the bucket
+        env:
+          DATA_BUCKET: ${{ vars.DATA_BUCKET }}
+        run: |
+          GCS_TOKEN="$(gcloud auth print-access-token)"
+          export GCS_TOKEN
+          python tools/warm_bucket.py ${{ matrix.league }}

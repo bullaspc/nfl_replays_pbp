@@ -51,6 +51,36 @@ hour (the browser reconnects after that). Cloud Run's disk is in memory and star
 Community Cloud's, so the season store works the same way. For the AI summary, add
 `MOONSHOT_API_KEY` (or `ANTHROPIC_API_KEY`) with `--set-secrets` or `--set-env-vars`.
 
+### Share files between instances (optional)
+
+With a private Cloud Storage bucket, what one instance downloaded or computed is copied by the next
+one instead of made again ([bucket.py](bucket.py)): the Ask the data page's files, Season stats
+selections that aren't in the season store, and the last good NFL play-by-play for when nflverse is
+down. `.github/workflows/warm_bucket.yml` fills in the Ask the data files every three hours. Without
+`DATA_BUCKET` the app works as before. To set it up once (Cloud Shell, bash):
+
+```bash
+PROJECT=tennis-predictor-appsimone REGION=europe-west1 BUCKET=$PROJECT-nfl-replay
+gcloud config set project $PROJECT
+gcloud storage buckets create gs://$BUCKET --location=$REGION \
+  --uniform-bucket-level-access --public-access-prevention --soft-delete-duration=0
+curl -sO https://raw.githubusercontent.com/bullaspc/nfl_replays_pbp/main/tools/bucket_lifecycle.json
+gcloud storage buckets update gs://$BUCKET --lifecycle-file=bucket_lifecycle.json
+
+# The app's service account and the GitHub job's may read and write this bucket only.
+APP_SA=$(gcloud run services describe nfl-replay --region=$REGION --format='value(spec.template.spec.serviceAccountName)')
+for SA in "$APP_SA" run-deployer@$PROJECT.iam.gserviceaccount.com; do
+  gcloud storage buckets add-iam-policy-binding gs://$BUCKET \
+    --member="serviceAccount:$SA" --role=roles/storage.objectUser
+done
+
+gcloud run services update nfl-replay --region=$REGION --update-env-vars=DATA_BUCKET=$BUCKET
+```
+
+Then add a GitHub repository variable (Settings → Secrets and variables → Actions → Variables) named
+`DATA_BUCKET` with the bucket's name, and run the **Warm bucket** workflow once. Keep the bucket
+private: the app trusts the files in it.
+
 ## Usage
 
 1. **Select a season and game** from the sidebar
@@ -86,6 +116,7 @@ Community Cloud's, so the season store works the same way. For the AI summary, a
 | [pages/4_Season_simulation.py](pages/4_Season_simulation.py) | The Season simulation page: the rest of an NFL season played out 10,000 times |
 | [pages/5_Referee_crews.py](pages/5_Referee_crews.py) | The Referee crews page: each NFL crew's flags against a baseline, from [referees.py](referees.py) |
 | [pages/6_Mock_draft.py](pages/6_Mock_draft.py) | The Mock draft page: the next NFL draft's consensus, from [mock_drafts.py](mock_drafts.py) |
+| [bucket.py](bucket.py) | Optional Cloud Storage bucket behind the disk caches, shared by every instance |
 | [pages/7_Ask_the_data.py](pages/7_Ask_the_data.py) | The Ask the data page: questions answered by the SQL agent in [ask_data.py](ask_data.py) |
 | [season_sim.py](season_sim.py) | The simulation: game margins, Monte Carlo runs, NFL tiebreakers, bracket, draft order (no Streamlit) |
 | [cfp_sim.py](cfp_sim.py), [college_sim_view.py](college_sim_view.py) | College football's simulation: conference title games, the committee model and the CFP bracket; its page view |
