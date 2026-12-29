@@ -12,7 +12,8 @@ play-by-play. College: sportsdataverse's play-by-play in the app's layout
 
 A table's files are downloaded the first time a query names it and kept on
 disk (`DATA_DIR`): a finished season's for good, the rest until the release's
-stamp changes. The play-by-play is big, so a query on it says which seasons.
+stamp changes. With a bucket (bucket.py) a new instance copies the files
+another one, or tools/warm_bucket.py, already made. The play-by-play is big, so a query on it says which seasons.
 
 The model's SQL is untrusted (`Database.query()`): one SELECT statement, in a
 connection of its own that can read only the files of the tables it names, no
@@ -31,6 +32,7 @@ import re
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date
@@ -42,6 +44,7 @@ import pandas as pd
 import pyarrow.parquet as pq
 import requests
 
+import bucket
 import cfb_feed
 import replay_core as core
 from game_summary import Progress, Provider, tool_loop
@@ -320,12 +323,36 @@ def _sql_str(value) -> str:
     return "'" + str(value).replace("'", "''") + "'"
 
 
-def _file(name: str, url: str, stamp_url: str, final: bool, build) -> Path | None:
-    """The file `name` on disk, `build(tmp_path)` making it when there's none
-    for the release's stamp (once ever if `final`: a finished season). None if
-    it isn't published; an older copy if the build fails."""
-    tag = "final" if final else hashlib.sha256(_stamp(stamp_url).encode()).hexdigest()[:10]
-    path = DATA_DIR / f"{name}.v{FORMAT}.{tag}.parquet"
+@dataclass(frozen=True)
+class _Source:
+    """A file the tables read: how it's named and made."""
+    name: str
+    stamp_url: str       # its release's timestamp.json
+    final: bool          # a finished season's: made once ever
+    build: Callable[[Path], None]  # makes the file at a path; FileNotFoundError if it isn't published
+    code: str = ""       # the hash of the app's code that builds it, where it isn't as published
+
+    def _tag(self) -> tuple[str, str]:
+        """(the file name's tag, the bucket folder; "" while the stamp can't
+        be read: other instances couldn't tell what the file holds)."""
+        stamp = "" if self.final else _stamp(self.stamp_url)
+        tag = "final" if self.final else hashlib.sha256(stamp.encode()).hexdigest()[:10]
+        folder = (bucket.CODE if self.code else bucket.KEEP) if self.final else bucket.RECENT if stamp else ""
+        return (f"{self.code}.{tag}" if self.code else tag), folder
+
+    def paths(self) -> tuple[Path, str]:
+        """The file on disk and in the bucket ("" for not shared)."""
+        tag, folder = self._tag()
+        path = DATA_DIR / f"{self.name}.v{FORMAT}.{tag}.parquet"
+        return path, f"{folder}/ask_data/{path.name}" if folder else ""
+
+
+def _file(src: _Source) -> Path | None:
+    """`src` on disk, copied from the bucket or built when there's none for
+    the release's stamp. None if it isn't published; an older copy if the
+    build fails."""
+    name = src.name
+    path, shared = src.paths()
     if path.exists():
         return path
     if time.time() - _missing.get(name, 0) < MISSING_SECS:
@@ -335,18 +362,21 @@ def _file(name: str, url: str, stamp_url: str, final: bool, build) -> Path | Non
             return path
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         older = sorted(DATA_DIR.glob(f"{name}.v{FORMAT}.*.parquet"), key=lambda p: p.stat().st_mtime)
-        with tempfile.TemporaryDirectory(dir=DATA_DIR) as tmp:
-            out = Path(tmp) / "out.parquet"
-            try:
-                build(out)
-            except FileNotFoundError:
-                _missing[name] = time.time()
-                return None
-            except Exception as e:
-                if older:
-                    return older[-1]
-                raise DataError(f"Couldn't load {name.replace('_', ' ')}: {str(e)[:200]}") from e
-            os.replace(out, path)
+        if not (shared and bucket.get(shared, path)):
+            with tempfile.TemporaryDirectory(dir=DATA_DIR) as tmp:
+                out = Path(tmp) / "out.parquet"
+                try:
+                    src.build(out)
+                except FileNotFoundError:
+                    _missing[name] = time.time()
+                    return None
+                except Exception as e:
+                    if older:
+                        return older[-1]
+                    raise DataError(f"Couldn't load {name.replace('_', ' ')}: {str(e)[:200]}") from e
+                os.replace(out, path)
+            if shared:
+                bucket.put(path, shared)
         for p in older:  # a query may still be reading the one it replaces
             if time.time() - p.stat().st_mtime > 3600:
                 p.unlink(missing_ok=True)
@@ -495,24 +525,52 @@ def _build_cfb_player_games(plays: Path, out: Path) -> None:
                     f"TO {_sql_str(out)} (FORMAT parquet, COMPRESSION zstd)")
 
 
-def _cfb_file(table: str, season: int, final: bool) -> Path | None:
-    stamp = f"{cfb_feed.RELEASE}/espn_cfb_pbp/timestamp.json"
+def _cfb_code() -> str:
+    """The code college plays are mapped by: a change to it maps them again."""
+    return hashlib.sha256(Path(cfb_feed.__file__).read_bytes()).hexdigest()[:8]
+
+
+def _cfb_source(table: str, season: int, final: bool) -> _Source:
+    name = f"cfb_{table}_{season}"
     if table == "games":
-        return _file(f"cfb_games_{season}", "", f"{cfb_feed.RELEASE}/cfb_schedules/timestamp.json", final,
-                     lambda out: _build_cfb_games(season, out))
-    with _lock("cfb_build"):  # a season at a time: each takes a few hundred MB of memory
-        plays = _file(f"cfb_plays_{season}", "", stamp, final, lambda out: _build_cfb_plays(season, out))
-    if table == "plays" or plays is None:
-        return plays
-    return _file(f"cfb_player_games_{season}", "", stamp, final, lambda out: _build_cfb_player_games(plays, out))
+        return _Source(name, f"{cfb_feed.RELEASE}/cfb_schedules/timestamp.json", final,
+                       lambda out: _build_cfb_games(season, out))
+
+    def build_plays(out: Path) -> None:
+        with _lock("cfb_build"):  # a season at a time: each takes a few hundred MB of memory
+            _build_cfb_plays(season, out)
+
+    def build_player_games(out: Path) -> None:
+        plays = _file(_cfb_source("plays", season, final))
+        if plays is None:
+            raise FileNotFoundError(f"college play-by-play {season}")
+        _build_cfb_player_games(plays, out)
+
+    return _Source(name, f"{cfb_feed.RELEASE}/espn_cfb_pbp/timestamp.json", final,
+                   build_plays if table == "plays" else build_player_games, _cfb_code())
 
 
-def _nfl_file(name: str, table: Table, season: int | None, final: bool) -> Path | None:
+def _nfl_source(name: str, season: int | None, final: bool) -> _Source:
+    table = NFL_TABLES[name]
     url = f"{NFLVERSE}/{table.file.format(season=season)}"
-    stamp = f"{NFLVERSE}/{table.file.split('/')[0]}/timestamp.json"
     build = _slim_plays if name == "plays" else _download
-    return _file(f"nfl_{name}" + (f"_{season}" if season else ""), url, stamp, final,
-                 lambda out: build(url, out))
+    return _Source(f"nfl_{name}" + (f"_{season}" if season else ""),
+                   f"{NFLVERSE}/{table.file.split('/')[0]}/timestamp.json", final, lambda out: build(url, out))
+
+
+def source(league: str, table: str, season: int | None, latest: int) -> _Source:
+    """The file of a league's table (`season` None: one file for them all).
+    A season just over still gets corrections: its stamp is followed until
+    the next one starts."""
+    final = season is not None and season < latest
+    return _nfl_source(table, season, final) if league == "NFL" else _cfb_source(table, season, final)
+
+
+def sources(league: str, latest: int) -> list[_Source]:
+    """Every file of the league's tables, for tools/warm_bucket.py."""
+    return [source(league, name, season, latest) for name, t in TABLES[league].items()
+            for season in ([None] if league == "NFL" and "{season}" not in t.file
+                           else range(t.first or FIRST_SEASON[league], latest + 1))]
 
 
 # ---------- Queries ----------
@@ -557,17 +615,14 @@ class Database:
     def _files(self, name: str, first, last) -> list[Path]:
         t = self.tables[name]
         if self.league == "NFL" and "{season}" not in t.file:
-            path = _nfl_file(name, t, None, False)
+            path = _file(source(self.league, name, None, self.latest))
             return [path] if path else []
         seasons = self._seasons(name, first, last)
         done = 0
 
         def one(season: int) -> Path | None:
             nonlocal done
-            final = season < self.latest
-            # A season just over still gets corrections: follow its stamp until the next one starts.
-            path = (_nfl_file(name, t, season, final) if self.league == "NFL"
-                    else _cfb_file(name, season, final))
+            path = _file(source(self.league, name, season, self.latest))
             done += 1
             self.progress.status = (f"Loading {name.replace('_', ' ')}, {seasons[0]}–{seasons[-1]} "
                                     f"({done} of {len(seasons)} seasons)")

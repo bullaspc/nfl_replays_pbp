@@ -36,6 +36,7 @@ import requests
 import streamlit as st
 from nflreadpy.config import update_config
 
+import bucket
 import cfb_feed
 import cfb_models
 import game_summary
@@ -497,13 +498,17 @@ def _save_last_pbp(season: int, df: pd.DataFrame) -> None:
         tmp = path.with_suffix(f".{os.getpid()}.tmp")
         df.to_parquet(tmp, index=False)
         os.replace(tmp, path)
+        bucket.put(path, f"{bucket.KEEP}/last_pbp/{path.name}")
     except Exception:  # unwritable folder, no pyarrow: just no fallback
         pass
 
 
 def _read_last_pbp(season: int) -> pd.DataFrame | None:
+    path = _last_pbp_path(season)
     try:
-        return pd.read_parquet(_last_pbp_path(season))
+        if not path.exists():  # a new instance: another one's last good copy
+            bucket.get(f"{bucket.KEEP}/last_pbp/{path.name}", path)
+        return pd.read_parquet(path)
     except Exception:
         return None
 
@@ -1648,12 +1653,18 @@ def _disk_path(kind: str, key: tuple) -> Path:
     return SEASON_CACHE_DIR / f"{kind}_{key[0].replace(' ', '_')}_{key[1]}_{digest}.pkl"
 
 
-def disk_cached(kind: str, key: tuple, build):
+def disk_cached(kind: str, key: tuple, build, folder: str = bucket.CODE, keep=lambda value: True):
     """`build()`'s result, saved under (`kind`, `key`, the code's hash) the
     first time and read back after that. `key` starts (league name, season).
     A file that can't be read is built again; a cache that can't be written
-    is skipped, so the page works the same, only slower."""
+    is skipped, so the page works the same, only slower. Where a bucket is
+    configured, instances share the files through its `folder`. A value
+    `keep` turns down (built while some of its data couldn't be read) isn't
+    saved."""
     path = _disk_path(kind, key)
+    shared = f"{folder}/seasons/{path.name}"
+    if not path.exists():
+        bucket.get(shared, path)
     try:
         with path.open("rb") as f:
             value = pickle.load(f)
@@ -1664,12 +1675,15 @@ def disk_cached(kind: str, key: tuple, build):
     except Exception:  # truncated or from another pandas: build it again
         path.unlink(missing_ok=True)
     value = build()
+    if not keep(value):
+        return value
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(f".{os.getpid()}.tmp")
         with tmp.open("wb") as f:
             pickle.dump(value, f, protocol=pickle.HIGHEST_PROTOCOL)
         os.replace(tmp, path)  # whole files only, for other sessions reading it
+        bucket.put(path, shared)
         _prune_disk_cache()
     except OSError:
         pass
@@ -1848,8 +1862,21 @@ def _season_tables(league_name: str, season: int, stamp: str, weeks: tuple[int, 
     stored = _current_tables(league_name, season, stamp, weeks, part, play_filter, venue, adjusted)
     if stored is not None:
         return stored
-    return _build_season_tables(league_name, season, stamp, weeks, part, play_filter, venue,
-                                adjusted)
+    build = lambda: _build_season_tables(league_name, season, stamp, weeks, part,  # noqa: E731
+                                         play_filter, venue, adjusted)
+    if not bucket.name() or any(not s or s.startswith("unknown") for s in (stamp, chart_stamp or "none")):
+        return build()
+    # About 12 s to compute: with a bucket, once per rebuild of the data for every instance.
+    return disk_cached("tables", (league_name, season, tuple(int(w) for w in weeks), part, tuple(play_filter),
+                                  venue, adjusted, stamp, chart_stamp), build, bucket.RECENT,
+                       lambda t: _whole_tables(t, league_name, season))
+
+
+def _whole_tables(tables: dict, league_name: str, season: int) -> bool:
+    """False for tables built while the teams or FTN's charting couldn't be
+    read: fine for this run, not to be saved."""
+    charted = league_name != "NFL" or season < CHART_FIRST_SEASON or not LEAGUES[league_name].charting(season).empty
+    return charted and not tables["offense"].empty
 
 
 @st.cache_data(max_entries=6, show_spinner=False)
@@ -1869,7 +1896,8 @@ def _final_season_tables(league_name: str, season: int, weeks: tuple[int, int], 
                                     play_filter, venue, adjusted)
 
     return disk_cached(
-        "tables", (league_name, season, weeks, part, tuple(play_filter), venue, adjusted), build)
+        "tables", (league_name, season, weeks, part, tuple(play_filter), venue, adjusted), build,
+        keep=lambda t: _whole_tables(t, league_name, season))
 
 
 def _build_season_tables(league_name: str, season: int, stamp: str, weeks: tuple[int, int],

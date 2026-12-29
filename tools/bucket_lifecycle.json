@@ -1,0 +1,6 @@
+{
+  "rule": [
+    {"action": {"type": "Delete"}, "condition": {"age": 7, "matchesPrefix": ["recent/"]}},
+    {"action": {"type": "Delete"}, "condition": {"age": 90, "matchesPrefix": ["code/"]}}
+  ]
+}
