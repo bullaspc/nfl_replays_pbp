@@ -37,7 +37,25 @@ for league, tables in ad.TABLES.items():
               f"{row['n']:,} rows, {time.time() - start:.1f}s" + (f", empty columns: {empty}" if empty else ""))
 
 nfl, cfb = ad.Database("NFL"), ad.Database("CFB")
+# Who played in the Super Bowl, the way the prompt says to find it: snaps since
+# 2013, before that a stat line or, for linemen, the active roster.
+SB_PLAYERS = """
+WITH sb AS (SELECT game_id, season, unnest([home_team, away_team]) AS team FROM games
+            WHERE game_type = 'SB' AND home_score IS NOT NULL),
+played AS (
+  SELECT p.gsis_id, s.season FROM snap_counts s JOIN players p ON p.pfr_id = s.pfr_player_id
+  WHERE s.game_type = 'SB' AND s.offense_snaps + s.defense_snaps + s.st_snaps > 0
+  UNION SELECT g.player_id, g.season FROM player_games g JOIN sb USING (game_id, team) WHERE g.season < 2013
+  UNION SELECT r.gsis_id, r.season FROM rosters r JOIN sb USING (season, team)
+  WHERE r.season < 2013 AND r.status = 'ACT' AND r.position IN ('OL', 'T', 'G', 'C')),
+firsts AS (SELECT d.player, count(*) AS n FROM draft_picks d JOIN played USING (gsis_id)
+           WHERE d.pick = 1 AND played.season <= 2025 GROUP BY 1)
+"""
 FACTS = [
+    ("First overall picks in a Super Bowl, 1999-2025", nfl, SB_PLAYERS + "SELECT count(*) FROM firsts", 9),
+    ("Orlando Pace's Super Bowls", nfl, SB_PLAYERS + "SELECT n FROM firsts WHERE player = 'Orlando Pace'", 2),
+    ("Eric Fisher's Super Bowls (injured for LV)", nfl,
+     SB_PLAYERS + "SELECT n FROM firsts WHERE player = 'Eric Fisher'", 1),
     ("Brady's most passing yards in a game", nfl, "SELECT max(passing_yards) FROM player_games WHERE player = 'Tom Brady'", 517),
     ("Brady's passing yards, regular season", nfl,
      "SELECT sum(passing_yards) FROM player_games WHERE player = 'Tom Brady' AND season_type = 'REG'", 89214),
