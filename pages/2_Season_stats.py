@@ -10,6 +10,7 @@ replay_core computes, views styles.
 """
 
 from datetime import date
+from urllib.parse import urlencode
 
 import numpy as np
 import pandas as pd
@@ -235,6 +236,19 @@ def _named_opp(opp: str) -> str:
     """A Schedule Opp ("vs ALA", "@ ALA") with the team's name."""
     where, _, abbr = opp.partition(" ")
     return f"{where} {_nm(abbr)}" if abbr else opp
+
+
+def _boxscore_url(game_id: str | None) -> str | None:
+    """A Schedule game's link: the replay page (the site's root, relative to
+    this page) in Full game, since its score is already in the table, with
+    the spoiler line; None for a game still to play or past the line."""
+    if not game_id:
+        return None
+    params = {"league": league.name, "season": season, "game": game_id, "q": "Full game",
+              "area": "Game"}
+    if spoiler_week is not None:
+        params["upto"] = spoiler_week
+    return "./?" + urlencode(params)
 
 
 shown_teams = sorted(ranked_teams.index[ranked_teams.isin(picked)] if picked else ranked_teams.index,
@@ -641,8 +655,10 @@ with tab_team:
     else:
         if _school_names:
             schedule = schedule.assign(Opp=schedule["Opp"].map(_named_opp))
-        stat_table(style_team_schedule(schedule), hide_index=True, pin="Opp")
-        st.caption("Each game's final score (games still to play"
+        stat_table(style_team_schedule(schedule), hide_index=True, pin="Opp",
+                   links={"Result": schedule["_game_id"].map(_boxscore_url).tolist()})
+        st.caption("Each game's final score, linked to its boxscore and full stats on the "
+                   "replay page (games still to play"
                    + (" or past the spoiler line" if spoiler_week is not None else "")
                    + ": the kickoff date), the offense's EPA/play and what the defense allowed "
                    "(scrimmage plays, as played: not opponent-adjusted), and Net = offense − "

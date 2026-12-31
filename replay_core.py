@@ -2924,10 +2924,12 @@ def team_schedule(games: pd.DataFrame, plays: pd.DataFrame, team: str,
     EPA/play, what its defense allowed and Net (offense − defense), over
     `plays` (the same games, maybe filtered to some situations). `_off_pct`
     / `_def_pct` are each one's 0–100 percentile (100 = best) among every
-    team-game in `plays`. Then its games in `upcoming` (`League.upcoming`'s
-    rows), with the kickoff date as Result and no EPA."""
+    team-game in `plays`, `_game_id` the game (for its link). Then its games
+    in `upcoming` (`League.upcoming`'s rows), with the kickoff date as Result
+    and no EPA or `_game_id`."""
     mine = games[(games["home_team"] == team) | (games["away_team"] == team)]
-    cols = ["Week", "Opp", "Result", "Off EPA/play", "Def EPA/play", "Net", "_off_pct", "_def_pct"]
+    cols = ["Week", "Opp", "Result", "Off EPA/play", "Def EPA/play", "Net", "_off_pct", "_def_pct",
+            "_game_id"]
     rows = _played_rows(mine, plays, team) if not mine.empty else []
     if upcoming is not None and not upcoming.empty:
         ahead = upcoming[((upcoming["home_team"] == team) | (upcoming["away_team"] == team))
@@ -2939,7 +2941,7 @@ def team_schedule(games: pd.DataFrame, plays: pd.DataFrame, team: str,
                 str(r.week_label).removeprefix("Week "),
                 f"{'vs' if home else '@'} {r.away_team if home else r.home_team}",
                 "" if pd.isna(day) else f"{day:%a %b} {day.day}",
-                np.nan, np.nan, np.nan, np.nan, np.nan,
+                np.nan, np.nan, np.nan, np.nan, np.nan, None,
             ])
     return pd.DataFrame(rows, columns=cols)
 
@@ -2968,6 +2970,7 @@ def _played_rows(mine: pd.DataFrame, plays: pd.DataFrame, team: str) -> list:
             f"{'vs' if home else '@'} {opp}", f"{wlt} {pts}–{opp_pts}",
             off, def_, off - def_,
             percentile_of(off, dist), 100.0 - def_pct if pd.notna(def_pct) else np.nan,
+            r.game_id,
         ])
     return rows
 

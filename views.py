@@ -582,7 +582,7 @@ def style_team_schedule(df: pd.DataFrame):
     and defense's EPA/play colored by their percentile among the
     selection's team-games, Net green or red by its sign, and Result
     green for a win, red for a loss (a tie or a game to come stays plain)."""
-    shown = df.drop(columns=["_off_pct", "_def_pct"])
+    shown = df.drop(columns=["_off_pct", "_def_pct", "_game_id"])
     pcts = {"Off EPA/play": df["_off_pct"], "Def EPA/play": df["_def_pct"]}
     styled = (shown.style.format({c: "{:+.2f}" for c in ["Off EPA/play", "Def EPA/play", "Net"]},
                                  na_rep="—")
@@ -1765,7 +1765,8 @@ def _draft_shade(v) -> str:
     return f"background-color: {_blend(_DRAFT_TINT, alpha, _page_bg())} !important" if alpha else ""
 
 
-def stat_table(table, hide_index: bool = False, pin: str | None = None) -> None:
+def stat_table(table, hide_index: bool = False, pin: str | None = None,
+               links: dict[str, list[str | None]] | None = None) -> None:
     """A table (DataFrame or Styler) as a static st.table: on a phone it
     scrolls with the page instead of catching swipes, its cells are tighter
     than st.dataframe's, and its columns can't be sorted or dragged. A
@@ -1775,13 +1776,20 @@ def stat_table(table, hide_index: bool = False, pin: str | None = None) -> None:
     header cell too). Only one, since each sticks at left 0. st.table drops white-space styles,
     so the other text columns ("ARI 3 — 0 NO", "OWN 26", "A.Davis-Gaither")
     are displayed with non-breaking spaces and hyphens to stay on one line.
-    Only the display changes, so styles keyed on the values still match."""
+    Only the display changes, so styles keyed on the values still match.
+    `links`: text column → each row's URL (None: no link), written as
+    Markdown, which st.table renders; they open in a new tab."""
     styled = table.style if isinstance(table, pd.DataFrame) else table
     df = styled.data
     text = [c for c in df.columns if c != "Description" and df[c].notna().any()
             and df[c].dropna().map(lambda v: isinstance(v, str)).all()]
     if text:
         styled = styled.format(_nowrap, subset=text)
+    for c, urls in (links or {}).items():
+        for i, url in zip(df.index, urls):
+            if url:
+                styled = styled.format(lambda v, url=url: f"[{_nowrap(v)}]({url})",
+                                       subset=pd.IndexSlice[[i], [c]])
     if "Description" in df.columns:
         styled = styled.set_properties(
             subset=["Description"], **{"min-width": "260px", "text-align": "left"})
