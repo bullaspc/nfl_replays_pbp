@@ -7,7 +7,7 @@ It asks how the app will be used and sets the page up for it:
 - **Follow a game live**: a game in progress (ESPN's scoreboard says "in")
   with Follow live on at the delay picked here;
 - **Just the numbers**: a game's Full game with the shields off, or another
-  page (Season stats, Matchup, Season simulation) in the league picked here.
+  page (Team stats, Player stats, Matchup, Season simulation) in the league picked here.
 
 The page opens it (`show()`) on a session's first run when the link carries
 no setup, no other page has been opened this session and the browser has no
@@ -46,12 +46,14 @@ MODES = {
 # Just the numbers: what to look at. A page's entry is (path, its League radio's key).
 STATS_VIEWS = {
     "game": "📋 A game's full box score and stats",
-    "season": "📈 Season stats: teams and players",
+    "teams": "📊 Team stats over a season",
+    "players": "🏃 Player stats over a season",
     "matchup": "🆚 Matchup: an upcoming game, side by side",
     "sim": "🎲 Season simulation: playoff odds",
 }
 STATS_PAGES = {
-    "season": ("pages/2_Season_stats.py", "_ss_league"),
+    "teams": ("pages/1_Team_stats.py", "_ss_league"),
+    "players": ("pages/2_Player_stats.py", "_ss_league"),
     "matchup": ("pages/3_Matchup.py", "_mu_league"),
     "sim": ("pages/4_Season_simulation.py", "_sim_league"),
 }
@@ -148,7 +150,7 @@ def show(url: dict, season: int) -> None:
                 behind = st.checkbox(
                     "I haven't seen this week's other results either",
                     help="Sets 🙈 Hide results from to this game's week: the replay lists "
-                         "no later weeks, and Season stats, Matchup and the Season "
+                         "no later weeks, and the season pages, Matchup and the Season "
                          "simulation count only the weeks before it. Change it in the "
                          "sidebar any time.")
                 st.caption("You start at kickoff. Step with **▶ Next play** as your "

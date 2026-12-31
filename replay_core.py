@@ -1951,7 +1951,7 @@ def usage_table(revealed: pd.DataFrame, team: str) -> pd.DataFrame:
     return g[USAGE_COLS].reset_index(drop=True)
 
 
-# The Season stats Players tab's Usage leaderboard: a minimum of
+# The Player stats page's Usage leaderboard: a minimum of
 # opportunities per game, and the rates colored among the qualified.
 USAGE_MIN_PER_GAME = 3
 USAGE_RATE_COLS = ["FD+TD %", "Expl %", "EPA/opp"]
@@ -2047,7 +2047,7 @@ PUNT_GLOSSARY = {
 }
 
 
-# The Season stats leaderboards: the volume column and the default minimum
+# The Player stats leaderboards: the volume column and the default minimum
 # per game played (about half a game's field goal tries or punts).
 KICK_VOLUME_COL = {"kicking": "FGA", "punting": "Punts"}
 KICK_MIN_PER_GAME = {"kicking": 1, "punting": 2}
@@ -2552,7 +2552,7 @@ def chart_distributions(raw: pd.DataFrame) -> dict[str, np.ndarray]:
 
 
 def team_chart_summary(off: pd.DataFrame, def_: pd.DataFrame, team: str) -> pd.DataFrame:
-    """`team`'s charting over the season (Season stats Team tab): its offense
+    """`team`'s charting over the season (Team stats page): its offense
     (a row of the season offense table `off`) and its defense (of `def_`:
     its own calls, Blitz %, Rushers and 8+ Box %, and what it faced), each
     with its place among the teams ("5th", or "4th highest" for the calls),
@@ -3137,7 +3137,7 @@ def season_player_distributions(players: dict[str, pd.DataFrame],
 # players who met NGS's minimum that game (about 15 attempts, 10 carries or 5
 # targets), so
 # summing weeks misses a backup's games; week 0 counts every snap.
-# Columns added to the Season stats leaderboards, in order: passing keeps to
+# Columns added to the Player stats leaderboards, in order: passing keeps to
 # time to throw and air yards (aDOT is the table's own, so NGS's intended air
 # yards would repeat it); receiving and rushing take every NGS rate (their
 # counts are the table's Tgt/Rec/Yds/TD and Att/Yds/TD already). NGS's
@@ -3177,7 +3177,7 @@ SCATTER_HIGHER_IS_BETTER = {*SCRAMBLE_RATE_COLS, "EPA/play", "Total EPA", "SR%",
                             "Rec", "YAC", "Exp", "Sep", "Catch%", "YAC/R", "+YAC/R",
                             "YPC", "RYOE", "RYOE/att", "ROE%"}
 SCATTER_LOWER_IS_BETTER = {"INT", "Sacks", "Hits", "Stuffed"}
-# NGS numbers the Season stats players chart can plot but the leaderboard
+# NGS numbers the Player stats chart can plot but the leaderboard
 # doesn't show (passing keeps to time to throw and air yards there).
 NGS_CHART_COLS = {"passing": ["Cmp%", "xCmp%", "CPOE", "Aggr%"]}
 # What each column is, for captions.
@@ -3355,7 +3355,7 @@ def with_nextgen(df: pd.DataFrame, ngs: pd.DataFrame, ids: pd.DataFrame) -> pd.D
 
 
 # ---------- Season comparison ----------
-# The Season stats page's Team and Players tabs set the season against
+# The Team stats and Player stats pages set the season against
 # earlier ones (NFL): the same selection (games, weeks, situation, venue,
 # Raw / Opponent-adjusted) taken over each picked season.
 # How a change is written: relative to the earlier value, or as the difference.

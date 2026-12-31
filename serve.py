@@ -21,7 +21,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 import streamlit as st
-from starlette.responses import HTMLResponse, PlainTextResponse, Response
+from starlette.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from starlette.routing import Route
 from streamlit import file_util
 
@@ -35,10 +35,15 @@ PAGES = {
         "Replay NFL and college football games play by play without spoilers: "
         "the box score, EPA, win probability and drive charts unlock as you watch.",
     ),
-    "/Season_stats": (
-        "NFL & college football season stats: EPA, success rate, rankings",
-        "Team and player season stats for the NFL and college football: EPA per "
-        "play, success rate, opponent-adjusted rankings, Next Gen Stats and charting.",
+    "/Team_stats": (
+        "NFL & college football team stats: EPA, success rate, rankings",
+        "Team season stats for the NFL and college football: EPA per play, success "
+        "rate, opponent-adjusted rankings, schedules, charting and 4th-down decisions.",
+    ),
+    "/Player_stats": (
+        "NFL & college football player stats: EPA leaders, Next Gen Stats",
+        "Season leaderboards for every NFL and college football passer, rusher, receiver, "
+        "defender, kicker and punter: EPA per play, usage and Next Gen Stats.",
     ),
     "/Matchup": (
         "NFL & college football matchup previews by the numbers",
@@ -68,9 +73,14 @@ PAGES = {
 }
 
 
+# Pages that moved, so old links and search results still land: the season
+# stats were one page, now Team stats and Player stats.
+MOVED = {"/Season_stats": "/Team_stats"}
+
+
 def page_paths() -> list[str]:
     """The site's page URLs: / and one per pages/ file, named as Streamlit
-    names them ("2_Season_stats.py" -> "/Season_stats")."""
+    names them ("1_Team_stats.py" -> "/Team_stats")."""
     paths = ["/"]
     for f in sorted((HERE / "pages").glob("*.py")):
         paths.append("/" + re.sub(r"^\d+_", "", f.stem))
@@ -118,6 +128,14 @@ def _page(path: str):
     return Route(path, handler, methods=["GET", "HEAD"])
 
 
+def _moved(old: str, new: str):
+    async def handler(request):
+        query = f"?{request.url.query}" if request.url.query else ""
+        return RedirectResponse(new + query, status_code=301)
+
+    return Route(old, handler, methods=["GET", "HEAD"])
+
+
 async def sitemap(request):
     base = _base(request)
     urls = "".join(f"  <url><loc>{escape(base + p)}</loc></url>\n" for p in page_paths())
@@ -135,4 +153,5 @@ app = st.App(HERE / "nfl_replay_app.py", routes=[
     Route("/sitemap.xml", sitemap),
     Route("/robots.txt", robots),
     *(_page(p) for p in PAGES),
+    *(_moved(old, new) for old, new in MOVED.items()),
 ])

@@ -2074,7 +2074,7 @@ def section_nav(links: list[tuple[str, str]]) -> None:
 # lays it over the page (narrow screens), where it keeps a scroll of its own.
 # A dialog scrolls inside its overlay too, and a TV is about 540px tall: the
 # welcome's Start button was past the edge, so dialogs shrink to fit the tallest
-# one (the welcome's Just the numbers, 730px). By transform, not zoom, which
+# one (the welcome's Just the numbers, 750px). By transform, not zoom, which
 # older Chromium leaves out of the positions the select menus are placed by.
 _SILK_CSS = """<style>
 [data-testid="stApp"], [data-testid="stAppViewContainer"] {
@@ -2093,8 +2093,8 @@ _SILK_CSS = """<style>
   [data-testid="stDialog"] { padding-top: 0; padding-bottom: 0; }
   [data-testid="stDialog"] > div { transform: scale(0.9) !important; transform-origin: top center; }
 }
-@media (max-height: 700px) { [data-testid="stDialog"] > div { transform: scale(0.8) !important; } }
-@media (max-height: 600px) { [data-testid="stDialog"] > div { transform: scale(0.7) !important; } }
+@media (max-height: 700px) { [data-testid="stDialog"] > div { transform: scale(0.78) !important; } }
+@media (max-height: 600px) { [data-testid="stDialog"] > div { transform: scale(0.67) !important; } }
 @media (max-height: 520px) { [data-testid="stDialog"] > div { transform: scale(0.6) !important; } }
 </style>"""
 

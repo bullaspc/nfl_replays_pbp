@@ -3,8 +3,8 @@
 Set on any page (`picker()`, in the sidebar) and kept for the session in
 `_spoiler` by (league, season), so every page reads the same one; the replay
 also keeps it in its URL as `upto`. Each page leaves out the games from that
-week on: the replay doesn't list later weeks and keeps the ticker off, Season
-stats and Matchup count only the weeks before it, and the Season simulation
+week on: the replay doesn't list later weeks and keeps the ticker off, Team
+stats, Player stats and Matchup count only the weeks before it, and the Season simulation
 starts from it without showing what happened.
 
 Weeks are the league's own numbers (the NFL's postseason is weeks 19–22, 18–21
@@ -87,8 +87,8 @@ def picker(league, season: int, stamp: str, page: str) -> int | None:
         "🙈 Hide results from", options, key=wkey, on_change=_changed,
         format_func=lambda w: OFF if w is None else weeks.get(w, f"Week {w}"),
         help="The first week you haven't watched. Every page then leaves out the games from "
-             "that week on: the replay lists no later weeks and keeps the ticker off, Season "
-             "stats and Matchup count only the weeks before it, and the Season simulation "
+             "that week on: the replay lists no later weeks and keeps the ticker off, Team "
+             "stats, Player stats and Matchup count only the weeks before it, and the Season simulation "
              "starts from it without showing what happened. Kept as you move between pages, "
              "and in the replay's link.")
     return store[k]
