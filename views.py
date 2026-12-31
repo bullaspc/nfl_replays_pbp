@@ -13,7 +13,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from replay_core import (MIX_TOTAL, DRAFT_BADGES, draft_note as _draft_tags_note, CHART_LOWER_IS_BETTER, CHART_STYLE, chart_label, PLAYER_COMPARE_STYLE, compare_strength, EDGE_EVEN, GAME_TOTAL_ROWS, LINE_COUNT_ROWS, LINE_LOWER_IS_BETTER, LOWER_IS_BETTER, PLAY_CATS,
-                         PLAY_SPLIT_GROUPS, NGS_FORMATS, NGS_RATE_COLS, PLAYER_MIN_PLAYS, PLAYER_RATE_COLS, PLAYER_VOLUME_COL, SCRAMBLE_MIN_PLAYS, SCRAMBLE_RATE_COLS, SEASON_PER_GAME, SEASON_VOLUME,
+                         PLAY_SPLIT_GROUPS, NGS_FORMATS, NGS_RATE_COLS, PLAYER_MIN_PLAYS, PLAYER_RATE_COLS, PLAYER_VOLUME_COL, SCRAMBLE_MIN_PLAYS, SCRAMBLE_RATE_COLS, SEASON_PER_GAME, SEASON_VOLUME, season_lower_is_better,
                          SR_METRICS, SR_SUBTOTALS, down_distance, edge_label,
                          field_pos_label, fmt_top, percentile_of, period_label, play_type_label, start_label,
                          EPA_PARTS, cumulative_epa,
@@ -1099,7 +1099,8 @@ def player_scatter_figure(df: pd.DataFrame, x: str, y: str, color: str | None = 
                           glossary: dict | None = None, label_by: str | None = None,
                           max_labels: int = SCATTER_MAX_LABELS, name_col: str = "Player",
                           sub_col: str | None = "Team", higher: set | None = None,
-                          lower: set | None = None, fmt=None, pct: set = frozenset()) -> go.Figure:
+                          lower: set | None = None, fmt=None, pct: set = frozenset(),
+                          reverse: set = frozenset()) -> go.Figure:
     """A leaderboard's players as a scatter of any two of its columns, with a
     third as the color and a fourth as the size (None for neither). Dotted
     lines mark the plotted players' medians. Colors run red → green where
@@ -1113,13 +1114,15 @@ def player_scatter_figure(df: pd.DataFrame, x: str, y: str, color: str | None = 
     a swipe over it scrolls the page. The Teams tab reuses it for teams:
     `name_col` labels the points, `sub_col` follows the name on hover,
     `higher` / `lower` replace the players' good-direction sets, `fmt(col, v)`
-    writes a value and `pct` columns (0–1 rates) get percent axes."""
+    writes a value, `pct` columns (0–1 rates) get percent axes and `reverse`
+    columns (lower is better) axes that run backwards, saying so."""
     labels, glossary = labels or {}, glossary or {}
     higher = SCATTER_HIGHER_IS_BETTER if higher is None else higher
     lower = SCATTER_LOWER_IS_BETTER if lower is None else lower
     fmt = fmt or _metric_text
     name = lambda c: labels.get(c, c)
-    title = lambda c: f"{name(c)} · {glossary[c].split(' (')[0]}" if c in glossary else name(c)
+    title = lambda c: (name(c) + (f" · {glossary[c].split(' (')[0]}" if c in glossary else "")
+                       + (" · lower is better" if c in reverse else ""))
     cols = [c for c in dict.fromkeys([x, y, color, size]) if c]
     d = df.dropna(subset=cols)
     marker = dict(line=dict(color="rgba(80,80,80,0.8)", width=1), opacity=0.9)
@@ -1164,34 +1167,59 @@ def player_scatter_figure(df: pd.DataFrame, x: str, y: str, color: str | None = 
     fig.update_layout(
         height=540, margin=dict(l=50, r=20, t=20, b=110 if color else 50), dragmode=False,
         xaxis=dict(title=title(x), fixedrange=True, zeroline=False,
+                   autorange="reversed" if x in reverse else True,
                    **({"tickformat": ".0%"} if x in pct else
                       {"ticksuffix": "%" if x.endswith("%") else ""})),
         yaxis=dict(title=title(y), fixedrange=True, zeroline=False,
+                   autorange="reversed" if y in reverse else True,
                    **({"tickformat": ".0%"} if y in pct else
                       {"ticksuffix": "%" if y.endswith("%") else ""})),
     )
     return fig
 
 
+# The teams chart's metrics are both sides' season columns, "Offense · EPA/play"
+# and "Defense · EPA/play": the season tables' side of each.
+TEAM_SCATTER_SIDES = {"Offense": "posteam", "Defense": "defteam"}
+
+
+def team_scatter_stat(col: str) -> tuple[str, str]:
+    """A teams chart metric's side and its season table column."""
+    side, _, stat = col.partition(" · ")
+    return side, stat
+
+
+def team_scatter_frame(offense: pd.DataFrame, defense: pd.DataFrame) -> pd.DataFrame:
+    """The two season tables side by side for the teams chart, a row per team
+    in either, each column named by its side (`team_scatter_stat`); only the
+    numeric ones with values."""
+    both = pd.concat([t.drop(columns="Games", errors="ignore").add_prefix(f"{side} · ")
+                      for side, t in zip(TEAM_SCATTER_SIDES, (offense, defense))], axis=1)
+    return both[[c for c in both.columns
+                 if pd.api.types.is_numeric_dtype(both[c]) and both[c].notna().any()]]
+
+
 def team_scatter_figure(df: pd.DataFrame, x: str, y: str, color: str | None, size: str | None,
-                        lower: set, labels: dict | None = None,
-                        names: dict | None = None) -> go.Figure:
-    """The Season stats Teams tab's teams (rows of the season table, indexed
-    by abbreviation) as `player_scatter_figure` draws players: every team
-    named by its abbreviation (its name on hover, `names`), the color green
-    for good by the side's `lower` set (`season_lower_is_better`), volumes and
-    the charting's calls (`SEASON_VOLUME`) on the neutral scale, values and
-    rate axes as the table writes them."""
+                        labels: dict | None = None, names: dict | None = None) -> go.Figure:
+    """The Teams tab's teams (rows of `team_scatter_frame`, indexed by
+    abbreviation) as `player_scatter_figure` draws players: every team named
+    by its abbreviation (its name on hover, `names`), the color green for
+    good by its side's `season_lower_is_better`, volumes and the charting's
+    calls (`SEASON_VOLUME`) on the neutral scale, values and rate axes as the
+    table writes them. An axis where lower is better runs backwards, so up
+    and right is good whichever sides are picked."""
     d = df.copy()
     d.insert(0, "Team", d.index)
     d.insert(1, "Name", [(names or {}).get(t, t) for t in d.index])
-    cols = [c for c in df.columns if c not in SEASON_VOLUME]
-    pct = {c for c in df.columns if _season_format(c)(0.5) == "50.0%"}
+    lower_by_side = {side: season_lower_is_better(key) for side, key in TEAM_SCATTER_SIDES.items()}
+    stat = {c: team_scatter_stat(c) for c in df.columns}
+    rated = [c for c in df.columns if stat[c][1] not in SEASON_VOLUME]
+    lower = {c for c in rated if stat[c][1] in lower_by_side[stat[c][0]]}
+    pct = {c for c in df.columns if _season_format(stat[c][1])(0.5) == "50.0%"}
     return player_scatter_figure(
-        d, x, y, color, size, labels, label_by="Plays" if "Plays" in d.columns else None,
-        max_labels=40, name_col="Team", sub_col="Name",
-        higher={c for c in cols if c not in lower}, lower={c for c in cols if c in lower},
-        fmt=lambda c, v: _season_format(c)(v), pct=pct)
+        d, x, y, color, size, labels, label_by="Offense · Plays", max_labels=40, name_col="Team",
+        sub_col="Name", higher=set(rated) - lower, lower=lower, reverse=lower,
+        fmt=lambda c, v: _season_format(stat[c][1])(v), pct=pct)
 
 
 def pass_tendency_figure(passes: pd.DataFrame, base: pd.DataFrame | None = None) -> go.Figure:

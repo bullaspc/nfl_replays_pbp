@@ -26,7 +26,8 @@ from rosters import load_roster, roster_groups, roster_table
 from replay_core import (
     SEASON_ADJUST_SKIP, SEASON_VOLUME, MIDDLE8_SECS, FUMBLE_RECOVERY_RATE, INT_PER_PASS_DEFENSED,
     TURNOVER_POINTS, USAGE_GLOSSARY, share_hhi, MIX_DECIDED_WP, MIX_OPEN_WP, MIX_PREDICTABILITY,
-    MIX_BOUNDS, MIX_EVEN_Z, season_play_mix, CHART_ROWS, EXPLOSIVE_RUN_YDS, HEAVY_BOX, LINE_ROWS,
+    MIX_BOUNDS, MIX_EVEN_Z, season_play_mix, CHART_DEFENSE_CALLS, CHART_ROWS, EXPLOSIVE_RUN_YDS,
+    HEAVY_BOX, LINE_ROWS,
     PLAYER_MIN_PLAYS, SEASON_MIN_PLAYS, SR_SITUATIONS, STUFF_MAX_YDS, OPPORTUNITY_RUN_YDS,
     SCORING_OPP_YDS, TENDENCY_DOWNS, VENUES, NO_FILTER, weather_games, availability_summary,
     by_roles, has_air_yards, injury_report, snap_roles, team_snaps, venue_plays, weekly_snaps,
@@ -39,7 +40,8 @@ from replay_core import (
 )
 from views import (
     draft_note, style_play_mix, style_usage_table, mobile_css, section_nav, pass_tendency_figure,
-    run_tendency_figure, stat_table, team_scatter_figure, style_availability_summary,
+    run_tendency_figure, stat_table, team_scatter_figure, team_scatter_frame,
+    team_scatter_stat, style_availability_summary,
     style_defense_table, style_injury_report, style_chart_games, style_player_table,
     style_season_table, style_snap_table, style_sr_table, style_team_chart, style_team_season,
     style_team_schedule, style_weekly_snaps, style_team_compare, style_teams_compare,
@@ -156,20 +158,24 @@ def _teams_compare(table, side: str, side_label: str, options: list[str], sort_b
                  "STL → LA)." + (" For a defense, less allowed is better." if side == "defteam" else ""))
 
 
-# The teams chart's starting picks (Color and Size can be "None").
-TEAM_SCATTER_DEFAULTS = {"x": "Pass EPA/play", "y": "Rush EPA/play", "color": "EPA/play",
+# The teams chart's starting picks (Color and Size can be "None"): a team's
+# offense against its defense.
+TEAM_SCATTER_DEFAULTS = {"x": "Offense · EPA/play", "y": "Defense · EPA/play", "color": "None",
                          "size": "None"}
 
 
-def _teams_scatter(teams: pd.DataFrame, side: str, side_label: str, lower: set) -> None:
+def _teams_scatter() -> None:
     """The Teams tab's teams as a scatter (`team_scatter_figure`), the
     players charts' way: the viewer picks the X and Y axes, the color and
-    the size among the season table's columns, to see where each team sits."""
-    metrics = [c for c in teams.columns if c != "Games"
-               and pd.api.types.is_numeric_dtype(teams[c]) and teams[c].notna().any()]
+    the size among both season tables' columns, offense and defense, to see
+    where each team sits. The tab's Side and Stats don't change it."""
+    teams = team_scatter_frame(team_tables["offense"], team_tables["defense"])
+    teams = teams.loc[[t for t in teams.index if t in shown_teams]]
+    metrics = list(teams.columns)
     if len(teams) < 3 or len(metrics) < 2:
         return
-    with st.expander(f"**Teams chart** · {side_label}", expanded=True, key="_ss_exp_teams_chart"):
+    with st.expander("**Teams chart** · offense and defense", expanded=True,
+                     key="_ss_exp_teams_chart"):
         picks = {}
         for col, (part, label) in zip(st.columns(4), [("x", "X axis"), ("y", "Y axis"),
                                                       ("color", "Color"), ("size", "Size")]):
@@ -187,18 +193,25 @@ def _teams_scatter(teams: pd.DataFrame, side: str, side_label: str, lower: set) 
         if len(shown) < 3:
             st.caption("Too few teams have all of these metrics in this selection.")
             return
-        adj = ({c: f"{c} (adj.)" for c in chosen if c not in SEASON_ADJUST_SKIP}
+        stats = {c: team_scatter_stat(c) for c in chosen}
+        adj = ({c: f"{c} (adj.)" for c in chosen if stats[c][1] not in SEASON_ADJUST_SKIP}
                if adjusted else {})
-        st.plotly_chart(team_scatter_figure(shown, picks["x"], picks["y"], color, size, lower, adj,
+        st.plotly_chart(team_scatter_figure(shown, picks["x"], picks["y"], color, size, adj,
                                             {t: _nm(t) for t in shown.index}),
                         width="stretch",
                         config={"displayModeBar": False, "scrollZoom": False, "doubleClick": False})
-        neutral = color in SEASON_ADJUST_SKIP - {"TOP", "Penalties", "Penalty Yds"}
+        rated = [stats[picks[a]][1] not in SEASON_VOLUME for a in ("x", "y")]
         st.caption(
-            f"{len(shown)} teams · {side_label.lower()}"
-            + (", what each defense allowed" if side == "defteam" else "") + ". "
+            f"{len(shown)} teams. "
+            + ("Defense: what a team's defense allowed, or forced (turnovers, sacks)"
+               + (" (Blitz %, Rushers and 8+ Box % are its own calls)"
+                  if any(s == "Defense" and c in CHART_DEFENSE_CALLS for s, c in stats.values())
+                  else "") + ". " if any(s == "Defense" for s, _ in stats.values()) else "")
+            + ("Up and right is better: an axis where lower is better runs backwards. "
+               if all(rated) else "")
             + ("" if not color else
-               f"Color: {color}, which isn't good or bad, dark (low) to yellow (high). " if neutral else
+               f"Color: {color}, which isn't good or bad, dark (low) to yellow (high). "
+               if stats[color][1] in SEASON_VOLUME else
                f"Color: {color}, green good, red bad, white at the median team. ")
             + (f"Size: {size}, smallest to largest. " if size else "")
             + "The dotted lines are the medians, so each quarter of the chart is a type of team; "
@@ -293,7 +306,7 @@ with tab_teams:
         if charting and view in ("Charting", "All"):
             st.caption(_charting_note(side, ftn, n_charted, n_games))
         if not sel.multi:
-            _teams_scatter(full.loc[table.index], side, side_label, lower)
+            _teams_scatter()
         if sel.can_compare and not sel.multi:
             _teams_compare(table, side, side_label, sortable, sort_by, view)
 
