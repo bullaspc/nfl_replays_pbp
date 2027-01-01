@@ -395,8 +395,8 @@ PASS_RATE_TABLE = Path(__file__).parent / "models" / "pass_rate.csv"
 
 @st.cache_resource
 def pass_rate_table(league_key: str) -> pd.DataFrame | None:
-    """How often the league's offenses pass by down, distance, score margin and
-    clock (tools/build_pass_rate_table.py), or None if it isn't there: Game
+    """How often the league's offenses pass by down, distance, score margin,
+    clock and field zone (tools/build_pass_rate_table.py), or None if it isn't there: Game
     management's scenarios then run on every down."""
     try:
         t = pd.read_csv(PASS_RATE_TABLE)
