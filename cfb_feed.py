@@ -684,6 +684,50 @@ def repair_stale_clock(summary: dict, now: pd.Timestamp | None = None) -> tuple[
     return out, len(fixed)
 
 
+def _dropped_td_points(score, is_td) -> np.ndarray:
+    """One team's score after each play with a touchdown's 6 points put back
+    where the feed lost them: the touchdown's row has them (0 → 7) but the rows
+    after it only the try's (1), until the feed catches up. A touchdown a
+    review took back goes to 0 again, so it isn't touched."""
+    fixed = np.array(score, dtype=float)
+    short = False
+    for i in range(1, len(fixed)):
+        before = fixed[i - 1]
+        if short and fixed[i] < before:
+            fixed[i] += 6
+        else:
+            short = bool(is_td[i - 1] and i > 1 and before - fixed[i - 2] in (7, 8) and fixed[i] == before - 6)
+            if short:
+                fixed[i] += 6
+    return fixed
+
+
+def repair_scores(summary: dict) -> tuple[dict, int]:
+    """`summary` (ESPN's) with `_dropped_td_points` put back, and how many
+    plays were changed. A live feed does it after a touchdown in the older
+    text ('CJ Carr pass to J. Greathouse for 7 yds, for a TD (S. Porath
+    KICK)'); no published game since 2024 has it."""
+    def plays_of(s: dict) -> list[dict]:
+        drives = s.get("drives") or {}
+        groups = list(drives.get("previous") or []) + ([drives["current"]] if drives.get("current") else [])
+        return [p for d in groups for p in d.get("plays") or []]
+
+    plays = list({str(p.get("id")): p for p in plays_of(summary)}.values())
+    is_td = ["Touchdown" in str((p.get("type") or {}).get("text")) for p in plays]
+    fixes: dict[str, dict] = {}
+    for side in ("homeScore", "awayScore"):
+        raw = pd.to_numeric(pd.Series([p.get(side) for p in plays], dtype=object), errors="coerce").to_numpy(float)
+        for p, was, now in zip(plays, raw, _dropped_td_points(raw, is_td)):
+            if now != was and not np.isnan(now):
+                fixes.setdefault(str(p.get("id")), {})[side] = int(now)
+    if not fixes:
+        return summary, 0
+    out = copy.deepcopy(summary)
+    for p in plays_of(out):
+        p.update(fixes.get(str(p.get("id")), {}))
+    return out, len(fixes)
+
+
 def repair_raw_clock(raw: pd.DataFrame) -> pd.DataFrame:
     """Release rows (sorted by game and play number) with `stale_clocks`'
     estimates in `clock.displayValue` and `start.adj_TimeSecsRem`: what a
@@ -716,10 +760,13 @@ def live_raw(summary: dict, game_id, odds: dict | None = None) -> pd.DataFrame:
     network: when the summary has no pickcenter, it asks ESPN's odds
     endpoint. `odds` (gameSpread, overUnder, homeFavorite,
     gameSpreadAvailable) skips that too. A feed whose clock is stale gets
-    estimated clocks first (`repair_stale_clock`)."""
+    estimated clocks first (`repair_stale_clock`), one that lost a touchdown's
+    points gets them back (`repair_scores`)."""
     from sportsdataverse.cfb import CFBPlayProcess  # heavy (polars, models): live games only
 
-    summary, _ = repair_stale_clock(summary)  # before its win probability reads the clock
+    # Before its win probability reads the clock and the score.
+    summary, _ = repair_stale_clock(summary)
+    summary, _ = repair_scores(summary)
     payload = {"timeouts": {}}
     payload.update({k: summary.get(k) or {} for k in _SUMMARY_DICTS})
     payload.update({k: summary.get(k) or [] for k in _SUMMARY_LISTS})
@@ -900,6 +947,10 @@ _PASSER = re.compile(rf"#\d+ ({_NAME}) (?:pass|sacked)\b")
 _RUSHER = re.compile(rf"#\d+ ({_NAME}) rush\b|Kneel down by #\d+ ({_NAME})")
 _RECEIVER = re.compile(rf"pass (?:complete|incomplete)[^#]*?\bto #\d+ ({_NAME})")
 _YD_PASS = re.compile(r"^([^()#,]+?) -?\d+ Yd pass from ")
+# The passer in the older text: 'CJ Carr pass to ...', '... Yd pass from Beau Pribula (...)'.
+_OLD_PASSER = re.compile(r"^([^()#,]+?) (?:pass|sacked)\b|-?\d+ Yd pass from ([^()#,]+?)\s*(?:\(|,|$)")
+# A touchdown that isn't the passer's or the runner's: a return of a turnover or a kick.
+_RETURN_TD = re.compile(r"Return|Recovery|Blocked")
 
 
 def _td_receiver(text: pd.Series, receiver: pd.Series) -> pd.Series:
@@ -918,10 +969,19 @@ def _text_offense_names(raw: pd.DataFrame) -> pd.DataFrame:
     the older style ("John Rogers 2 Yd pass from Beau Pribula") comes out
     under the full name. Here crew rows take the text's names and every other
     row its crew_spelling(), so each player has one spelling ("B.Pribula").
-    Published games keep the release's names, which come from ESPN's player
-    ids."""
+    The older text's own touchdown passes ("CJ Carr pass to J. Greathouse for
+    7 yds, for a TD") come out as "TEAM" too, and a returned interception as a
+    touchdown pass: both are put right here. Published games keep the
+    release's names, which come from ESPN's player ids."""
     text = raw["text"].fillna("").str.strip()
     crew = text.str.contains(_CREW)
+    returned = raw["type.text"].fillna("").str.contains(_RETURN_TD)
+    for col in ("pass_td", "rush_td"):
+        raw[col] = _b(raw[col]) & ~returned
+    passer = raw["passer_player_name"]
+    unnamed = _b(raw["pass"]) & ~crew & (passer.isna() | (passer == "TEAM"))
+    raw["passer_player_name"] = passer.mask(
+        unnamed, text.str.extract(_OLD_PASSER).bfill(axis=1).iloc[:, 0].fillna(passer))
     if not crew.any():
         return raw
     raw["receiver_player_name"] = _td_receiver(text, raw["receiver_player_name"])
