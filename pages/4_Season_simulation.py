@@ -28,8 +28,8 @@ fresh.reload_stale()
 import cfp_sim
 import leagues
 import spoilers
+import spreads
 import season_sim as sim
-from replay_core import FRANCHISE_MOVES, SEASON_MIN_PLAYS, season_qualified
 from views import (bracket_html, mobile_css, prob_text, section_nav, stat_table, style_seed_odds,
                    style_sim_table)
 
@@ -69,21 +69,7 @@ if model is None:
     st.title("🎲 Season simulation")
     st.error("The game model (models/season_sim.json) is missing: run tools/build_sim_model.py.")
     st.stop()
-@st.cache_data(ttl=600, show_spinner=False)
-def _schedule(season: int) -> pd.DataFrame:
-    """nflverse's schedule with ESPN's finals on the games it doesn't have a
-    result for yet (it's rebuilt a few times a day; ESPN has them in minutes)."""
-    return sim.nfl_with_finals(leagues.load_schedule(season))
-
-
-@st.cache_data(ttl=30, show_spinner=False)
-def _live_schedule(season: int) -> pd.DataFrame:
-    """`_schedule()` with the games in progress counted at their current
-    score (not tied ones), for the Count games in progress toggle."""
-    return sim.nfl_with_finals(_schedule(season), live=True)
-
-
-sched = _schedule(season)
+sched = spreads.schedule(season)
 if sched.empty:
     st.title(f"🎲 {season} NFL season simulation")
     st.warning("nflverse's schedule couldn't be read just now; try again in a minute.")
@@ -116,7 +102,7 @@ with st.sidebar:
              "last 30 seconds; rerun the page for newer ones). A game tied right now isn't counted: "
              "it's simulated like the games left.")
     if live:
-        sched = _live_schedule(season)
+        sched = spreads.live_schedule(season)
     level_label = st.segmented_control("Confidence level", list(sim.CONFIDENCE_LEVELS), default="90%",
                                        key="_sim_level",
                                        help="The share of the runs each range (wins, draft pick) "
@@ -127,25 +113,6 @@ stamp = league.stamp()
 avail_stamp = leagues.nflverse_stamp("injuries")
 
 
-def _prior(season: int) -> pd.Series | None:
-    """Last season's net EPA/play per team (offense less what the defense
-    allowed, opponent-adjusted), under this season's abbreviations too."""
-    prev = leagues.load_schedule(season)
-    if prev.empty:
-        return None
-    weeks = sorted(int(w) for w in prev.loc[prev["game_type"] == "REG", "week"].unique())
-    try:
-        t = leagues.season_tables(league, season, league.stamp(), (weeks[0], weeks[-1]),
-                                  "Regular season", "Opponent-adjusted")
-    except leagues.GameLoadError:
-        return None
-    net = t["offense"]["EPA/play"] - t["defense"]["EPA/play"]
-    for new, old in FRANCHISE_MOVES.items():
-        if old in net.index and new not in net.index:
-            net[new] = net[old]
-    return net
-
-
 @st.cache_data(max_entries=4, show_spinner=False, ttl=6 * 3600)
 def _run(season: int, stamp: str, avail_stamp: str, as_of: int | None, results: str, live: bool = False):
     """The simulation for a season from a week (None: now), cached by the
@@ -153,20 +120,8 @@ def _run(season: int, stamp: str, avail_stamp: str, as_of: int | None, results: 
     or a new score of a game counted in progress redoes it; `live`: games in
     progress count at their score): (SimInput, games left, lineup changes,
     SimResult, the weeks the numbers cover)."""
-    pbp = league.season_pbp(season, stamp)
-    played_weeks = sorted(int(w) for w in pbp.loc[~pbp["postseason"], "week"].dropna().unique())
-    weeks = [w for w in played_weeks if as_of is None or w < as_of]
-    off = def_ = None
-    if weeks:
-        tables = leagues.season_tables(league, season, stamp, (weeks[0], weeks[-1]), "Regular season",
-                                       "Opponent-adjusted")
-        off = season_qualified(tables["offense"], SEASON_MIN_PLAYS)
-        def_ = season_qualified(tables["defense"], SEASON_MIN_PLAYS)
-    avail = league.availability(season)
-    inp, left, changes = sim.prepare(season, (_live_schedule if live else _schedule)(season), off, def_, _prior(season - 1),
-                                     leagues.load_team_divisions(), model, avail.snaps, avail.injuries,
-                                     avail.roster, as_of)
-    return inp, left, changes, sim.simulate(inp), (weeks[0], weeks[-1]) if weeks else None
+    inp, left, changes, span = spreads.prepared(season, stamp, model, as_of, live)
+    return inp, left, changes, sim.simulate(inp), span
 
 
 try:

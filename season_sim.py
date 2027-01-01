@@ -179,6 +179,47 @@ def game_features(games: pd.DataFrame, proj: dict[str, pd.DataFrame], lost: dict
     return out
 
 
+# What an expected margin is made of, in the order the Matchup page shows it.
+PARTS = ["Offense", "Defense", "Last season", "Players out", "Home field"]
+
+
+def margin_parts(games: pd.DataFrame, off: pd.DataFrame | None, def_: pd.DataFrame | None, lost: dict,
+                 prior: pd.Series | None, model: dict, played: pd.Series) -> pd.DataFrame:
+    """`margins()` of `games` (`game_features()`'s columns) split into PARTS,
+    in points, positive for the home team; they add up to it. Proj. is the
+    league average plus `PROJ_SHRINK` of the offense's and the defense's
+    distances from it, so the difference between the two teams' is a part
+    from the offenses and a part from the defenses (`off` / `def_`: the
+    season tables), each weighted by `data_weight()`."""
+    stats = [s["stat"] for s in model["features"].values()]
+    ready = off is not None and def_ is not None and not off.empty
+    proj = {s: proj_matrix(off, def_, s) for s in stats if s in off.columns and s in def_.columns} if ready else {}
+    feats = game_features(games, proj, lost, prior, model, played)
+    healthy = game_features(games, proj, {}, prior, model, played)
+    w = data_weight(feats["games"].to_numpy(), model["g0"])
+    out = pd.DataFrame(0.0, index=games.index, columns=PARTS)
+    for spec in model["features"].values():
+        stat = spec["stat"]
+        if stat not in proj:
+            continue
+        both = off.index.intersection(def_.index)
+        per_unit = w * spec["coef"] * spec.get("sign", 1) * core.PROJ_SHRINK
+        for part, table, better in (("Offense", off, 1), ("Defense", def_, -1)):
+            v = table.loc[both, stat].astype(float)
+            gap = games["home"].map(v).to_numpy(float) - games["away"].map(v).to_numpy(float)
+            out[part] += per_unit * better * np.nan_to_num(gap)
+    out["Last season"] = (1 - w) * model["prior"]["coef"] * feats["prior"].astype(float).fillna(0.0).to_numpy()
+    out["Players out"] = margins(feats, model) - margins(healthy, model)
+    out["Home field"] = model["hfa"] * (1 - games["neutral"].astype(float).to_numpy())
+    return out
+
+
+def margin_sd(model: dict, games_home, games_away) -> np.ndarray:
+    """How far a game's margin strays from the expected one (SD, points):
+    the game's own noise and both teams' rating errors after that many games."""
+    return np.sqrt(model["game_sd"] ** 2 + team_sd(model, games_home) ** 2 + team_sd(model, games_away) ** 2)
+
+
 # ---------- Results ESPN has before the schedule does ----------
 # nflverse's and sportsdataverse's schedules are rebuilt a few times a day, so
 # a game that ended an hour (or a morning) ago can still read as not played.
@@ -762,8 +803,8 @@ def prepare(season: int, sched: pd.DataFrame, off: pd.DataFrame | None, def_: pd
     opponent-adjusted season tables over the games played (`off` /
     `def_`, None before any), last season's net ratings (`prior`), the
     divisions and the availability data: the SimInput, the games left with
-    their expected margins and win probabilities, and each team's lineup
-    changes counted (`team_lineups`)."""
+    their expected margins (and their PARTS) and win probabilities, and each
+    team's lineup changes counted (`team_lineups`)."""
     reg = regular_season(sched, as_of)
     stats = {spec["stat"] for spec in model["features"].values()}
     proj = ({s: proj_matrix(off, def_, s) for s in stats if s in off.columns and s in def_.columns}
@@ -784,6 +825,7 @@ def prepare(season: int, sched: pd.DataFrame, off: pd.DataFrame | None, def_: pd
             left.at[i, f"ahead_{side}"] = offset.get(team, 0) + n
     feats = game_features(left, proj, lost, prior, model, counts)
     left["mu"] = margins(feats, model)
+    left[PARTS] = margin_parts(left, off, def_, lost, prior, model, counts)
     tau = dict(zip(sorted(set(reg["home"]) | set(reg["away"])),
                    team_sd(model, counts.reindex(sorted(set(reg["home"]) | set(reg["away"]))).fillna(0).to_numpy())))
     sd = np.sqrt(model["game_sd"] ** 2 + left["home"].map(tau) ** 2 + left["away"].map(tau) ** 2)
