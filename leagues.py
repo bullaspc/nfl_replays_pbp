@@ -1198,7 +1198,8 @@ def load_cfb_live_game(game_id: str) -> tuple[pd.DataFrame, str, str]:
     sportsdataverse's processing, in the app's layout. Returns (pbp, ESPN
     state, fetched-at clock). Cached 20s, so reruns don't hammer ESPN."""
     summary, fetched_at = _summary_or_last("CFB", game_id, cfb_feed.fetch_summary)
-    pbp = with_xrush(cfb_feed.to_pbp(cfb_feed.live_raw(summary, game_id), core.PBP_COLS), "CFB")
+    pbp = with_xrush(cfb_feed.to_pbp(cfb_feed.live_raw(summary, game_id), core.PBP_COLS,
+                                     ended=cfb_feed.ended_period(summary)), "CFB")
     board = next((g for g in load_scoreboard("CFB") if g.event_id == str(game_id)), None)
     if board is not None and board.state == "in":
         pbp = cfb_feed.cap_live_timeouts(pbp, board.period,

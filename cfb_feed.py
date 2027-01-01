@@ -549,6 +549,20 @@ def game_state(summary: dict) -> str:
     return ((comp.get("status") or {}).get("type") or {}).get("state") or "pre"
 
 
+def ended_period(summary: dict) -> int | None:
+    """The newest period in the feed once ESPN has posted its end row ("End
+    Period", "End of Half"), None while it's still being played.
+    sportsdataverse drops those rows, so to_pbp() is told. A late row of the
+    period can be listed after its end row, so any place in it counts."""
+    drives = summary.get("drives") or {}
+    plays = [p for d in [*(drives.get("previous") or []), drives.get("current") or {}]
+             for p in d.get("plays") or []]
+    rows = [((p.get("period") or {}).get("number") or 0, (p.get("type") or {}).get("text") or "")
+            for p in plays]
+    newest = max((q for q, _ in rows), default=0)
+    return newest if any(q == newest and t.startswith("End ") for q, t in rows) else None
+
+
 # ESPN's feed now and then stamps every play of a drive with the clock at the
 # drive's start (Michigan at Ohio State, live in 2026: 30 plays on 4 clocks;
 # Buffalo at Akron, still so once final and in the release: 116 of 147 plays
@@ -1162,12 +1176,15 @@ def cap_live_timeouts(pbp: pd.DataFrame, period: int | None,
     return pbp
 
 
-def to_pbp(raw: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
+def to_pbp(raw: pd.DataFrame, columns: list[str], ended: int | None = None) -> pd.DataFrame:
     """Raw release rows (one or many games) → the app's pbp layout. Every name
-    in `columns` is present (NaN if the college feed doesn't have it)."""
+    in `columns` is present (NaN if the college feed doesn't have it). `ended`:
+    a live game's newest period if it's over (`ended_period()`), so its END
+    QUARTER row is there before the next period's first play."""
     if raw.empty:
         return pd.DataFrame(columns=columns)
     df = _relocate_late_rows(repair_raw_clock(raw.sort_values(["game_id", "game_play_number"], kind="stable")))
+    df = _relocate_timeouts(df)
     gid = df["game_id"]
     first_row = gid != gid.shift()
     home, away = df["homeTeamAbbrev"], df["awayTeamAbbrev"]
@@ -1216,13 +1233,14 @@ def to_pbp(raw: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
     out["desc"] = text
     out["play_type"] = play_type
     down = _num(df["start.down"])
-    valid_down = down.between(1, 4) & ~play_type.isin(["kickoff"]) & ~two_pt
+    # A timeout's row carries the snap before's down and spot: blank, as in nflfastR.
+    valid_down = down.between(1, 4) & ~play_type.isin(["kickoff"]) & ~two_pt & ~timeout
     out["down"] = down.where(valid_down)
     out["ydstogo"] = _num(df["start.distance"]).where(valid_down)
     ytg = _num(df["start.yardsToEndzone"])
     # ESPN measures a kickoff from the kicking team; nflfastR from the receiver.
     ytg = ytg.where(play_type != "kickoff", 100 - ytg)
-    out["yardline_100"] = ytg.where(ytg.between(1, 99))
+    out["yardline_100"] = ytg.where(ytg.between(1, 99) & ~timeout)
     out["goal_to_go"] = (_b(df["goal_to_go"]) & valid_down).astype(float)
 
     scrimmage = play_type.isin(["pass", "run"]) & ~two_pt
@@ -1345,7 +1363,7 @@ def to_pbp(raw: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
     out["_end"] = False
     # END rows first: they copy the score after the period's last play, which
     # _try_rows() then rewrites to the touchdown's 6 points on touchdown rows.
-    ends = _end_rows(out, df)
+    ends = _end_rows(out, df, ended)
     tries = _try_rows(out, df, pre_h, pre_a)
     full = pd.concat([r for r in (out, tries, ends) if not r.empty], ignore_index=True)
     full = full.sort_values(["game_id", "_ord"], kind="stable").reset_index(drop=True)
@@ -1448,6 +1466,47 @@ def _relocate_late_rows(df: pd.DataFrame) -> pd.DataFrame:
     return df.iloc[np.argsort(order, kind="stable")].reset_index(drop=True)
 
 
+def _relocate_timeouts(df: pd.DataFrame) -> pd.DataFrame:
+    """Move a timeout listed after the snap it came before back ahead of it.
+
+    sportsdataverse sorts a game by ESPN's play ids, and a stat-crew feed gives
+    a timeout its id after the next snap's: 84% of 2026's timeouts, one or two
+    plays late. Left there, a field goal after a timeout was followed by a row
+    with the score before it, and its points came off the scoreboard until the
+    next play. A timeout moves up past the plays of its period that were run
+    later (`wallclock`) with no more time on the clock. It takes the win
+    probability before the snap it now precedes (its own was computed after
+    it) and no score: a published game's carries that snap's points already, so
+    _clean_scores() gives it the last one before it."""
+    timeout = df["type.text"].eq("Timeout").to_numpy()
+    if not timeout.any():
+        return df
+    gid, per = df["game_id"].to_numpy(), df["period"].to_numpy(float)
+    wall = _epoch(df["wallclock"].to_numpy())
+    secs = pd.to_numeric(df["start.adj_TimeSecsRem"], errors="coerce").to_numpy(float)
+    order = np.arange(len(df), dtype=float)
+    moved = {}
+    for i in np.flatnonzero(timeout):
+        j = i
+        while (j > 0 and gid[j - 1] == gid[i] and per[j - 1] == per[i]
+               and wall[j - 1] > wall[i] and secs[j - 1] <= secs[i]):
+            j -= 1
+        if j < i:
+            order[i] = j - 0.5 + i * 1e-7  # before row j; ties keep their feed order
+            moved[i] = j
+    if not moved:
+        return df
+    df = df.copy()
+    at, to = list(moved), list(moved.values())
+    for side in ("home", "away"):
+        before = df[f"{side}_wp_before"].to_numpy()[to]
+        for c in (f"{side}_wp_before", f"{side}_wp_after"):
+            df.loc[df.index[at], c] = before
+        df[f"{side}Score"] = _num(df[f"{side}Score"])
+        df.loc[df.index[at], f"{side}Score"] = np.nan
+    return df.iloc[np.argsort(order, kind="stable")].reset_index(drop=True)
+
+
 def _try_rows(out: pd.DataFrame, df: pd.DataFrame, pre_h: pd.Series, pre_a: pd.Series) -> pd.DataFrame:
     """Split each touchdown row in two, as nflfastR has them: the touchdown
     (worth 6) and the try. Edits the touchdown rows of `out` in place and
@@ -1506,13 +1565,15 @@ def _try_rows(out: pd.DataFrame, df: pd.DataFrame, pre_h: pd.Series, pre_a: pd.S
     return tries
 
 
-def _end_rows(out: pd.DataFrame, df: pd.DataFrame) -> pd.DataFrame:
+def _end_rows(out: pd.DataFrame, df: pd.DataFrame, ended: int | None = None) -> pd.DataFrame:
     """'END QUARTER n' after each period and 'END GAME' after a finished game,
-    as nflfastR has them. The app reads them to close the drive in progress."""
+    as nflfastR has them. The app reads them to close the drive in progress.
+    A live game's newest period gets its row once it's over (`ended`)."""
     gid = out["game_id"]
     last_in_game = gid != gid.shift(-1)
-    period_ends = (out["qtr"] != out["qtr"].shift(-1)) & ~last_in_game
     done = _b(df["status_type_completed"]) & last_in_game
+    period_ends = (((out["qtr"] != out["qtr"].shift(-1)) & ~last_in_game)
+                   | (last_in_game & ~done & out["qtr"].eq(ended if ended else -1)))
     idx = out.index[period_ends | done]
     if len(idx) == 0:
         return pd.DataFrame()

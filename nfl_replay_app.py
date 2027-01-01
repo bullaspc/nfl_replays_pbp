@@ -681,6 +681,9 @@ _drive_open = (source == "live" and live_state != "post" and not follow_live
 # management's estimates.
 _snap = next_snap(revealed, league.clock)
 _status = (f"Final{'/' + period_label(qtr_now) if qtr_now >= 5 else ''}" if _final
+           # The last revealed row closes a period (END QUARTER n, END OVERTIME n).
+           else ("Halftime" if qtr_now == 2 else f"End {period_label(qtr_now)}")
+           if not revealed.empty and str(revealed["desc"].iloc[-1]).upper().startswith("END ")
            # College overtime has no clock to show.
            else period_label(qtr_now) + ("" if qtr_now >= 5 and game_clock == "—" else " · " + game_clock))
 _bar_fill = "#4c78a8"
