@@ -4383,6 +4383,11 @@ def scoring_timeline(revealed: pd.DataFrame, home: str, away: str) -> pd.DataFra
     plays = revealed[mask].copy()
     if plays.empty:
         return pd.DataFrame()
+    # Whose points they are: the team whose score went up, since a returned
+    # interception, fumble or kick scores for the team without the ball.
+    up_h = revealed["total_home_score"].ffill().fillna(0).diff()
+    up_a = revealed["total_away_score"].ffill().fillna(0).diff()
+    plays["_scorer"] = np.select([(up_h > 0) & ~(up_a > 0), (up_a > 0) & ~(up_h > 0)], [home, away], "")[mask]
 
     def _score_type(r) -> str:
         if r["safety"] == 1:
@@ -4397,7 +4402,7 @@ def scoring_timeline(revealed: pd.DataFrame, home: str, away: str) -> pd.DataFra
 
     plays["Type"] = plays.apply(_score_type, axis=1)
     plays["Team"] = plays.apply(
-        lambda r: r["defteam"] if r["safety"] == 1 else r["posteam"], axis=1
+        lambda r: r["_scorer"] or (r["defteam"] if r["safety"] == 1 else r["posteam"]), axis=1
     )
     plays["Score"] = plays.apply(
         lambda r: f"{away} {int(r['total_away_score'] or 0)} — {int(r['total_home_score'] or 0)} {home}",
