@@ -99,8 +99,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload "$RELEASE" -R "$GITHUB_REPOSITORY" --clobber out/*.zip
-          gh release upload "$RELEASE" -R "$GITHUB_REPOSITORY" --clobber out/*_manifest.json
+          bash tools/upload_release.sh out/*.zip
+          bash tools/upload_release.sh out/*_manifest.json
 
   baselines:
     needs: plan
@@ -122,4 +122,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls out/*_baselines.zip >/dev/null 2>&1 || exit 0
-          gh release upload "$RELEASE" -R "$GITHUB_REPOSITORY" --clobber out/*_baselines.zip
+          bash tools/upload_release.sh out/*_baselines.zip
