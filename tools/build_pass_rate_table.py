@@ -1,6 +1,6 @@
 """
 Rebuild one league's rows of models/pass_rate.csv: how often offenses pass by
-down, distance, score margin and the clock (replay_core.fit_pass_rate()),
+down, distance, score margin, the clock and field zone (replay_core.fit_pass_rate()),
 which Game management's three-and-out scenarios and next-snap call read.
 
     python tools/build_pass_rate_table.py NFL 2019 2025 [dir]
@@ -9,8 +9,9 @@ which Game management's three-and-out scenarios and next-snap call read.
 `dir` holds local play_by_play_{season}.parquet files (else nflverse's are
 downloaded). The other league's rows are kept. It prints the log loss of the
 table's rates, in the fitted seasons and in each season left out of the fit in
-turn, next to down × distance alone and, for the NFL, nflfastR's own xpass
-model (which also reads field position, win probability and the spread).
+turn, next to the same table without the field zone, down × distance alone and, for
+the NFL, nflfastR's own xpass model (which also reads win probability and the
+spread).
 """
 import sys
 from pathlib import Path
@@ -24,7 +25,7 @@ import replay_core as core  # noqa: E402
 OUT = Path(__file__).resolve().parent.parent / "models" / "pass_rate.csv"
 PBP_URL = "https://github.com/nflverse/nflverse-data/releases/download/pbp/play_by_play_{y}.parquet"
 COLS = ["game_id", "season", "home_team", "posteam", "qtr", "game_seconds_remaining", "down", "ydstogo",
-        "play_type", "qb_kneel", "qb_spike", "total_home_score", "total_away_score"]
+        "play_type", "qb_kneel", "qb_spike", "total_home_score", "total_away_score", "yardline_100"]
 
 
 def read(league: str, season: int, local: str | None) -> pd.DataFrame:
@@ -45,11 +46,20 @@ def log_loss(y: pd.Series, p: pd.Series) -> float:
     return float(-(y * np.log(p) + (1 - y) * np.log(1 - p)).mean())
 
 
-def scores(held: pd.DataFrame, table: pd.DataFrame, coarse: pd.DataFrame) -> str:
+def no_zone(calls: pd.DataFrame) -> pd.DataFrame:
+    """`calls` with every play in one zone: the table without field position."""
+    return calls.assign(zone=float(core.PASS_ZONE_UNKNOWN))
+
+
+def scores(held: pd.DataFrame, fitted: pd.DataFrame) -> str:
+    """The rates fitted on `fitted` against `held`'s calls."""
+    table, flat = core.fit_pass_rate(fitted), core.fit_pass_rate(no_zone(fitted))
+    coarse = fitted.groupby(["down", "dist_bin"])["pass"].mean().rename("c").reset_index()
     p = held.merge(table, on=core.PASS_KEYS, how="left")["rate"]
+    f = no_zone(held).merge(flat, on=core.PASS_KEYS, how="left")["rate"]
     c = held.merge(coarse, on=["down", "dist_bin"], how="left")["c"]
     y = held["pass"].reset_index(drop=True)
-    out = f"log loss {log_loss(y, p):.4f} (down × distance {log_loss(y, c):.4f}"
+    out = f"log loss {log_loss(y, p):.4f} (without the zone {log_loss(y, f):.4f}, down × distance {log_loss(y, c):.4f}"
     if "xpass" in held.columns and held["xpass"].notna().all():
         out += f", nflfastR xpass {log_loss(y, held['xpass'].reset_index(drop=True)):.4f}"
     return out + ")"
@@ -59,13 +69,15 @@ def main(league: str, first: int, last: int, local: str | None = None) -> None:
     seasons = {y: read(league, y, local) for y in range(first, last + 1)}
     calls = pd.concat(seasons.values(), ignore_index=True)
     table = core.fit_pass_rate(calls)
-    coarse = lambda d: d.groupby(["down", "dist_bin"])["pass"].mean().rename("c").reset_index()  # noqa: E731
     print(f"{league} {first}-{last}: {len(calls)} passes and runs, pass rate {calls['pass'].mean():.1%}, "
-          f"{scores(calls, table, coarse(calls))}")
+          f"{scores(calls, calls)}")
     for y, held in seasons.items():
         rest = pd.concat([d for s, d in seasons.items() if s != y], ignore_index=True)
-        print(f"  {y} left out: {scores(held, core.fit_pass_rate(rest), coarse(rest))}")
+        print(f"  {y} left out: {scores(held, rest)}")
     old = pd.read_csv(OUT) if OUT.exists() else pd.DataFrame(columns=["league"])
+    if not set(core.PASS_KEYS) <= set(old.columns):
+        print("the file's other rows are of an older format and are dropped: rebuild the other league too")
+        old = old.iloc[:0]
     out = pd.concat([old[old["league"] != league], table.assign(league=league)], ignore_index=True)
     out["rate"] = out["rate"].round(4)
     out[[*core.PASS_KEYS, "plays"]] = out[[*core.PASS_KEYS, "plays"]].astype(int)

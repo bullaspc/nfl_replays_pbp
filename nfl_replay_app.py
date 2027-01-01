@@ -40,7 +40,8 @@ from replay_core import (
     run_tendencies, scoring_timeline, game_over, play_splits, series_success, situation_label, situational_success_rate, situational_table, stat_percentiles, team_stats, top_defenders, top_players, SCRAMBLE_COLS, top_plays, top_plays_wpa, TOP_PLAY_MODES, special_teams_box, kick_log, top_kickers, top_punters, with_class_year, with_draft, wp_crossings,
     FG_RANGE, RUNOFF_SECS, first_downs_to_kick_last, milks_for_kick, HURRY_PLAY_SECS, HURRY_RUNOFF_SECS, HURRY_STOP_SHARE, NET_PUNT, RUN_SECS, SCENARIO_SECS, first_downs_to_kneel, fmt_clock, next_snap, scores_needed,
     clock_stops, plays_left, snap_wp_state, three_and_out, timeouts_left,
-    PASS_MARGIN_BINS, PASS_PHASES, PASS_STOP_SHARE, after_three_and_out, pass_phase, pass_rate, runoff_secs,
+    PASS_MARGIN_BINS, PASS_PHASES, PASS_STOP_SHARE, PASS_ZONES, after_three_and_out, pass_phase, pass_rate,
+    pass_zones, runoff_secs,
     FG_SHOW_FROM, fg_spots, FOURTH_OPTIONS, FOURTH_TOSS_UP, fourth_down_calls, fourth_down_summary, fourth_down_table, fourth_choice_table, fourth_situations,
     snap_fourth_situation, coach_lean_label, coach_probs, kick_options, coach_table, _zone, last_play,
     coach_picks, coach_pick_label,
@@ -1101,7 +1102,7 @@ if _area == "Game":
 
         # The call teams make here: a trailing offense throws more, the later it gets.
         _down, _dist = (1, 10.0) if _snap.kickoff else (_snap.down, _snap.ydstogo)
-        _p = pass_rate(_pass_rates, _down, _dist, _lead, _snap.qtr, _h)
+        _p = pass_rate(_pass_rates, _down, _dist, _lead, _snap.qtr, _h, _snap.yardline_100)
         # The offense's passes and runs so far in this game (revealed plays only)
         # in the next snap's situation (down group × distance, the Situations tab's rows).
         _sit_lbl = situation_label(_down, _dist)
@@ -1164,6 +1165,7 @@ if _area == "Game":
                        + f" ({_p:.0%}).")
         elif _p is not None:
             _phase = PASS_PHASES[pass_phase(_snap.qtr, _h)]
+            _field_zone = PASS_ZONES[int(pass_zones([_snap.yardline_100])[0])]
             _dist_label = "1–2" if _dist <= 2 else "3–6" if _dist <= 6 else "7–10" if _dist <= 10 else "11+"
             st.markdown(f"Play call: **{_p:.0%} pass** · {1 - _p:.0%} run")
             st.markdown(call_bar_html({"Pass": _p, "Run": 1 - _p}), unsafe_allow_html=True)
@@ -1171,10 +1173,10 @@ if _area == "Game":
                 st.markdown(_out_md)
             st.caption(f"How often {league.name if league.key == 'NFL' else 'FBS'} offenses pass on "
                        f"{_down}{'st' if _down == 1 else 'nd' if _down == 2 else 'rd' if _down == 3 else 'th'} "
-                       f"& {_dist_label}, {_margin_label(_lead)}, {_phase}"
+                       f"& {_dist_label} from {_field_zone}, {_margin_label(_lead)}, {_phase}"
                        + (" (after the kickoff)" if _snap.kickoff else "")
                        + (" when they go for it" if _down == 4 else "")
-                       + ": teams that trail throw more, the later it gets.")
+                       + ": teams that trail throw more, the later it gets, and teams run more near either goal line.")
 
         # 4th down coming up: what the win probability model says to do.
         if not hide_wp:
@@ -1326,11 +1328,11 @@ if _area == "Game":
                             f"using the play clock, and {_kick}")
                 elif _runs == 1:
                     _how = (f"doesn't convert on {_snap.down}rd down"
-                            + (f" (teams pass there {_pr:.0%} of the time at this score and clock)" if _known else "")
+                            + (f" (teams pass there {_pr:.0%} of the time at this spot, score and clock)" if _known else "")
                             + f" and {_kick}")
                 elif _runs:
                     _how = (f"doesn't convert on its next {_runs} downs"
-                            + (f", passing on about {_pr:.0%} of them as teams do at this score and clock," if _known
+                            + (f", passing on about {_pr:.0%} of them as teams do at this spot, score and clock," if _known
                                else "")
                             + f" and {_kick}")
                 else:
@@ -1778,7 +1780,7 @@ elif _area == "Teams":
                 f"Each down group × distance of the Situations tab, for the offense's passes and "
                 f"runs (no kneels or spikes; scrambles count as runs, sacks as passes).\n\n"
                 f"- **Pass %**: how often it passed. **Usual %**: how often offenses pass in the "
-                f"same down, distance, score and clock (the Game area's play-call model), so a team "
+                f"same down, distance, score, clock and part of the field (the Game area's play-call model), so a team "
                 f"trailing late is expected to throw.\n"
                 f"- **Pass EPA / Run EPA**: what each call is worth here: the {league.baseline_label}'s "
                 f"usual EPA/play, weighed against this game's own as if worth {MIX_PRIOR_PLAYS} plays. "

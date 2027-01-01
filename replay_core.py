@@ -1130,8 +1130,8 @@ def situational_distributions(raw: pd.DataFrame) -> dict[str, dict[str, np.ndarr
 #   (n + MIX_PRIOR_PLAYS). Early on it's the league's; as the game goes on,
 #   the team's own.
 # - Usual pass rate p0: the pass-rate model (`pass_rate()`: down, distance,
-#   margin, clock) averaged over the team's own calls in the cell, so a team
-#   trailing late is expected to throw.
+#   margin, clock, field zone) averaged over the team's own calls in the cell,
+#   so a team trailing late is expected to throw.
 # - Variety: a mix's value is p·EPA_pass + (1 − p)·EPA_run − λ·(p − p0)²: the
 #   further a mix strays from what defenses expect, the more they key on it
 #   (λ = MIX_PREDICTABILITY). Its best is p* = p0 + (EPA_pass − EPA_run)/(2λ),
@@ -4747,17 +4747,30 @@ def next_snap(revealed: pd.DataFrame, rules: ClockRules) -> Snap | None:
 
 # How often an offense passes (a pass play: attempts and sacks; scrambles
 # count as runs, as in nflfastR's play_type) by down, distance, its score
-# margin and the clock: a trailing team throws more, the later it gets (in the
-# last 2:00 of the 4th, 2019-2025 NFL: 83-91% trailing, 71% tied, 11-20%
-# leading). tools/build_pass_rate_table.py fits it into models/pass_rate.csv,
-# one table per league. A cell is shrunk toward its down × distance × phase
-# rate (and that toward down × distance) by PASS_SHRINK plays.
+# margin, the clock and the field zone: a trailing team throws more, the later
+# it gets (in the last 2:00 of the 4th, 2019-2025 NFL: 83-91% trailing, 71%
+# tied, 11-20% leading), and offenses run more near either goal line (1st down
+# inside the opponent's 20 or backed up inside their own 10).
+# tools/build_pass_rate_table.py fits it into models/pass_rate.csv, one table
+# per league. Without the zone, a cell is shrunk toward its down × distance ×
+# phase rate (and that toward down × distance) by PASS_SHRINK plays; the zone
+# then moves it by one shift in log odds per down × distance × zone (prior sd
+# PASS_ZONE_SD), and the cell's own plays in the zone count against that by
+# PASS_ZONE_SHRINK plays.
 PASS_DIST_BINS = [0, 2, 6, 10, 99]                  # ydstogo: 1-2, 3-6, 7-10, 11+
 PASS_MARGIN_BINS = [-99, -9, -4, -1, 0, 3, 8, 99]   # down 9+, 4-8, 1-3, tied, up 1-3, 4-8, 9+
 PASS_PHASES = ["1st half", "last 2:00 of the 1st half", "3rd quarter", "4th, 15:00-10:00",
                "4th, 10:00-5:00", "4th, 5:00-2:00", "4th, last 2:00"]
-PASS_KEYS = ["down", "dist_bin", "margin_bin", "phase"]
+# yardline_100: the opponent's 1-5, its 6-20, its 21 to midfield, the offense's
+# own 49-10, its own 9-5, its own 4-1
+PASS_ZONE_BINS = [0, 5, 20, 50, 90, 95, 100]
+PASS_ZONES = ["opp 1–5", "opp 6–20", "opp 21–50", "own 10–49", "own 5–9", "own 1–4"]
+PASS_ZONE_UNKNOWN = 3                               # a play without a spot: own 49-10, the most common
+PASS_BASE_KEYS = ["down", "dist_bin", "margin_bin", "phase"]
+PASS_KEYS = [*PASS_BASE_KEYS, "zone"]
 PASS_SHRINK = 30
+PASS_ZONE_SHRINK = 60
+PASS_ZONE_SD = 0.5
 
 
 def pass_phase(qtr, half_secs) -> int:
@@ -4774,12 +4787,19 @@ def pass_phase(qtr, half_secs) -> int:
     return 3 if half_secs > 600 else 4 if half_secs > 300 else 5 if half_secs > TWO_MINUTES else 6
 
 
-def _pass_bins(down, togo, margin, phase) -> pd.DataFrame:
+def pass_zones(yardline_100) -> np.ndarray:
+    """`PASS_ZONES` index of each spot (`PASS_ZONE_UNKNOWN` without one)."""
+    zone = pd.cut(np.asarray(yardline_100, dtype=float), PASS_ZONE_BINS, labels=False)
+    return np.where(np.isnan(zone), PASS_ZONE_UNKNOWN, zone).astype(float)
+
+
+def _pass_bins(down, togo, margin, phase, yardline_100) -> pd.DataFrame:
     return pd.DataFrame({
         "down": np.asarray(down, dtype=float),
         "dist_bin": pd.cut(np.asarray(togo, dtype=float), PASS_DIST_BINS, labels=False),
         "margin_bin": pd.cut(np.asarray(margin, dtype=float), PASS_MARGIN_BINS, labels=False),
-        "phase": np.asarray(phase, dtype=float)})
+        "phase": np.asarray(phase, dtype=float),
+        "zone": pass_zones(yardline_100)})
 
 
 def pass_calls(pbp: pd.DataFrame) -> pd.DataFrame:
@@ -4791,7 +4811,7 @@ def pass_calls(pbp: pd.DataFrame) -> pd.DataFrame:
     gsr = pbp["game_seconds_remaining"]
     half = gsr.where(pbp["qtr"] > 2, gsr - 1800)
     phase = [pass_phase(q, h) for q, h in zip(pbp["qtr"], half)]
-    out = _pass_bins(pbp["down"], pbp["ydstogo"], margin, phase).set_index(pbp.index)
+    out = _pass_bins(pbp["down"], pbp["ydstogo"], margin, phase, pbp["yardline_100"]).set_index(pbp.index)
     out["pass"] = (pbp["play_type"] == "pass").astype(float)
     keep = (pbp["play_type"].isin(["pass", "run"]) & pbp["down"].between(1, 4)
             & (pbp["qb_kneel"].fillna(0) != 1) & (pbp["qb_spike"].fillna(0) != 1))
@@ -4804,7 +4824,7 @@ def fit_pass_rate(pbp: pd.DataFrame) -> pd.DataFrame:
     calls = pbp if "pass" in pbp.columns and "phase" in pbp.columns else pass_calls(pbp)
     grid = pd.MultiIndex.from_product(
         [[1, 2, 3, 4], range(len(PASS_DIST_BINS) - 1), range(len(PASS_MARGIN_BINS) - 1),
-         range(len(PASS_PHASES))], names=PASS_KEYS).to_frame(index=False).astype(float)
+         range(len(PASS_PHASES)), range(len(PASS_ZONE_BINS) - 1)], names=PASS_KEYS).to_frame(index=False).astype(float)
     overall = calls["pass"].mean()
 
     def level(keys, prior):
@@ -4823,17 +4843,33 @@ def fit_pass_rate(pbp: pd.DataFrame) -> pd.DataFrame:
 
     t = level(["down", "dist_bin"], None)
     t = level(["down", "dist_bin", "phase"], t)
-    t = level(PASS_KEYS, t)
-    return t.rename(columns={"size": "plays"})[[*PASS_KEYS, "rate", "plays"]]
+    t = level(PASS_BASE_KEYS, t)[[*PASS_BASE_KEYS, "rate"]]
+    # The zone's shift in log odds per down × distance (Newton steps, shrunk to 0).
+    cells = (grid.merge(t, on=PASS_BASE_KEYS, how="left")
+             .merge(calls.groupby(PASS_KEYS)["pass"].agg(["sum", "size"]).reset_index(), on=PASS_KEYS, how="left")
+             .fillna({"sum": 0, "size": 0}))
+    logit = np.log(cells["rate"] / (1 - cells["rate"]))
+    where = [cells[k] for k in ("down", "dist_bin", "zone")]
+    shift = pd.Series(0.0, index=cells.index)
+    for _ in range(8):
+        p = 1 / (1 + np.exp(-(logit + shift)))
+        grad = (cells["sum"] - cells["size"] * p).groupby(where).transform("sum") - shift / PASS_ZONE_SD ** 2
+        hess = (cells["size"] * p * (1 - p)).groupby(where).transform("sum") + 1 / PASS_ZONE_SD ** 2
+        shift = shift + grad / hess
+    p = 1 / (1 + np.exp(-(logit + shift)))
+    cells["rate"] = (cells["sum"] + PASS_ZONE_SHRINK * p) / (cells["size"] + PASS_ZONE_SHRINK)
+    return cells.rename(columns={"size": "plays"})[[*PASS_KEYS, "rate", "plays"]]
 
 
-def pass_rate(table: pd.DataFrame | None, down, togo, margin, qtr, half_secs) -> float | None:
+def pass_rate(table: pd.DataFrame | None, down, togo, margin, qtr, half_secs,
+              yardline_100=np.nan) -> float | None:
     """The share of offenses that pass in this down, distance, score margin
-    (the offense's) and clock, from `table` (fit_pass_rate()); None without
-    one."""
+    (the offense's), clock and spot, from `table` (fit_pass_rate()); None
+    without one."""
     if table is None or table.empty or pd.isna(down) or pd.isna(togo):
         return None
-    key = _pass_bins([min(max(down, 1), 4)], [max(togo, 1)], [margin], [pass_phase(qtr, half_secs)])
+    key = _pass_bins([min(max(down, 1), 4)], [max(togo, 1)], [margin], [pass_phase(qtr, half_secs)],
+                     [yardline_100])
     hit = key.merge(table, on=PASS_KEYS, how="left")["rate"]
     return None if hit.isna().all() else float(hit.iloc[0])
 
@@ -4912,12 +4948,13 @@ def _expected_burn(secs_left: float, running: bool, stop_tos: int, plays: list[f
 
 def series_calls(snap: Snap, pass_rates: pd.DataFrame | None, plays: int) -> list[float]:
     """The pass rate of each of the offense's next `plays` snaps if none of
-    them gains (the down goes up, the distance stays), from `pass_rates`; 0
+    them gains (the down goes up, the distance and spot stay), from `pass_rates`; 0
     (runs) without a table."""
     margin = snap.score[snap.posteam] - snap.score[snap.defteam]
     out = []
     for i in range(plays):
-        p = pass_rate(pass_rates, snap.down + i, snap.ydstogo, margin, snap.qtr, snap.half_secs)
+        p = pass_rate(pass_rates, snap.down + i, snap.ydstogo, margin, snap.qtr, snap.half_secs,
+                      snap.yardline_100)
         out.append(0.0 if p is None else p)
     return out
 
@@ -4928,7 +4965,7 @@ def three_and_out(snap: Snap, rules: ClockRules, pass_rates: pd.DataFrame | None
     and then kicks (a punt, or a field goal in range), when the other team
     gets the ball back, one row per number of timeouts it's willing to spend
     stopping the clock, most first. Each down is a pass or a run as often as
-    offenses call one there (`pass_rates`, by the score and clock: a trailing
+    offenses call one there (`pass_rates`, by the score, clock and spot: a trailing
     team throws, and an incomplete pass stops the clock); without a table,
     every down is a run. With `go_for_it`, the offense also runs a 4th down
     and turns it over on downs at the spot.

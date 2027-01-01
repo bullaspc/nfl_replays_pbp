@@ -470,7 +470,7 @@ with tab_team:
             st.caption("Every team's season, all venues, fewest EPA lost per 100 calls first.")
         st.caption(
             "Each down group × distance: Pass % called vs Usual % (how often offenses pass at "
-            "that down, distance, score and clock) and Best %, the mix that gets the most out of "
+            "that down, distance, score, clock and part of the field) and Best %, the mix that gets the most out of "
             "how passes and runs worked (the league's usual EPA weighed against the season's "
             "own) while staying unpredictable: each call's usual rate moved by the EPA gap "
             f"(0.10 EPA/play → {0.10 / (2 * MIX_PREDICTABILITY):.0%}) as far as the game was "
