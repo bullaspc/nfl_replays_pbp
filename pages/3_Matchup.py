@@ -21,7 +21,9 @@ fresh.reload_stale()
 import formation
 import game_summary
 import leagues
+import season_sim
 import spoilers
+import spreads
 from rosters import load_roster, roster_groups, roster_table
 from replay_core import (EDGE_EVEN, LIKELY_OUT, LINEUP_EFFECTS, LINEUP_SHOWN, MATCHUP_LEADERS,
                          HEAVY_BOX, PLAYER_MIN_PLAYS, matchup_chart_stats, matchup_stats,
@@ -30,10 +32,10 @@ from replay_core import (EDGE_EVEN, LIKELY_OUT, LINEUP_EFFECTS, LINEUP_SHOWN, MA
                          lineup_change, lineup_groups, matchup_table, season_player_distributions,
                          season_qualified, situational_matchup, status_by_name, team_snaps,
                          with_class_year, with_draft)
-from views import (draft_note, MATCHUP_TINTS, logo_img, mobile_css, section_nav, stat_table, status_badge, style_availability_summary,
+from views import (draft_note, MATCHUP_TINTS, logo_img, mobile_css, section_nav, spread_parts_html, spread_text, stat_table, status_badge, style_availability_summary,
                    style_defense_table, style_head_to_head, style_injury_report, style_lineup_change,
                    style_lineup_groups, style_matchup_table, style_player_table,
-                   style_situational_matchup)
+                   style_situational_matchup, style_spread_board, style_spread_check, style_spread_grid)
 
 st.set_page_config(page_title="Matchup", layout="wide", page_icon="🆚")
 mobile_css()  # the section links' sticky row
@@ -294,7 +296,16 @@ if spoiler_week is not None:
     _line_day = str(_line_dates.min())[:10] if len(_line_dates) else None
 depth_chart = (formation.load_depth_chart(season, before=_line_day) if avail.source
                else pd.DataFrame())
-section_nav([("Preview", "preview"), ("Availability", "availability")]
+# The Season simulation's game model (NFL): this game's projected spread, the
+# week's and any two teams', from the weeks before the spoiler line.
+spread_board = None
+if league is leagues.NFL:
+    with st.spinner("Projecting the spreads…"):
+        spread_board = spreads.board(season, stamp, spoiler_week)
+spread = (spread_board.games[spread_board.games["game_id"] == game_id]
+          if spread_board is not None else pd.DataFrame())
+section_nav([("Preview", "preview")] + ([("Spread", "spread")] if not spread.empty else [])
+            + [("Availability", "availability")]
             + ([("Formation", "formation")] if not depth_chart.empty else [])
             + [("Matchups", "matchups")]
             + ([("Charting", "charting")] if charting else [])
@@ -386,6 +397,76 @@ def _preview_result() -> None:
 
 
 _preview_result()
+
+# ---------- Projected spread ----------
+if not spread.empty:
+    _g = spread.iloc[0]
+    st.subheader("Projected spread", anchor="spread")
+    _fav, _p = (home, _g["p_home"]) if _g["p_home"] >= 0.5 else (away, 1 - _g["p_home"])
+    _half = spreads.half_range(_g["sd"])
+    _ends = [spread_text(v, nm(home), nm(away), 0).replace("Even", "a tie")
+             for v in (_g["mu"] - _half, _g["mu"] + _half)]
+    if _g["mu"] < 0:
+        _ends.reverse()  # the favorite's big win last, whoever it is
+    st.markdown(f"<div style='font-size:1.6rem;font-weight:700;line-height:1.3'>"
+                f"{spread_text(_g['mu'], nm(home), nm(away))}</div>", unsafe_allow_html=True)
+    st.markdown(f"Win chance: **{nm(_fav)} {_p:.0%}**"
+                + (f" · betting line: **{'Pick’em' if _g['line'] == 0 else spread_text(_g['line'], nm(home), nm(away))}**"
+                   if pd.notna(_g["line"]) else " · no betting line yet")
+                + f" · {spreads.RANGE:.0%} of games like it end between {_ends[0]} and {_ends[1]}")
+    st.markdown(spread_parts_html(_g[season_sim.PARTS].astype(float), nm(home), nm(away)), unsafe_allow_html=True)
+    _span = spread_board.span
+    st.caption("The Season simulation's model: what each part is worth in points, and to whom; they add up to the "
+               "spread. " + (f"From {season}'s regular-season weeks {_span[0]}–{_span[1]}, opponent-adjusted"
+                             if _span else "No games played yet this season, so last season's ratings")
+               + ", whatever the sidebar's stats, weeks and garbage time."
+               + (f" {' and '.join(map(nm, no_status))} {'has' if len(no_status) == 1 else 'have'} no game statuses "
+                  "on the report yet, so Players out counts only roster moves there." if no_status else ""))
+
+    _week_games = spread_board.games[spread_board.games["week"] == _g["week"]]
+    st.markdown(f"**{week}: every spread and what it's made of**")
+    stat_table(style_spread_board(_week_games, season_sim.PARTS, game_id), hide_index=True, pin="Game")
+    st.caption("Each cell names the team it favors and by how many points: blue for the home team, orange for the "
+               "visitors, stronger the more points. **Proj.** is the model's spread, **Line** the betting line (not used "
+               "by the model). **Offense** and **Defense** compare the two teams' EPA/play and points per drive, **Last "
+               "season** their ratings then (it counts less as games are played), **Players out** the injury report's Out "
+               "and Doubtful and the players off the roster since the season numbers.")
+    with st.expander("Any two teams", expanded=False, key="_mu_exp_spread_grid"):
+        _later = season_sim.load_model()["decay"]
+        stat_table(style_spread_grid(spread_board.pairs, spread_board.hfa))
+        st.caption(f"The team on the left at home against the team on top: **+7** is the home team by 7, **−7** the "
+                   f"visitors. Strongest teams first. At a neutral site, take {spread_board.hfa:.0f} points off. "
+                   + (f"For a game further ahead, players off the roster count for {_later['roster'][-1]:.0%} and the "
+                      f"injury report's for {_later['report'][-1]:.0%}: the shares usually still out two months on."
+                      if spread_board.roster_moves else
+                      "Players out aren't counted here once the regular season is over."))
+
+    _check = spreads.load_check()
+    if _check:
+        _m, _l = _check["table"]["Model"], _check["table"]["Betting line"]
+        st.markdown(f"**How good is it?** Over {_m['games']:,} games it hadn't seen ({_check['seasons'].replace('-', '–')}), "
+                    f"the model missed the final margin by **{_m['MAE']:.1f}** points on average and picked "
+                    f"**{_m['picked']:.0%}** of winners; the betting line, {_l['MAE']:.1f} and {_l['picked']:.0%}.")
+        with st.expander("The model against the results and the betting line", expanded=False, key="_mu_exp_spread_check"):
+            _rows = {"Betting line": "Betting line", "Model": "This model", "Model, no injuries": "… without injuries",
+                     "Model, no last season": "… without last season", "Home field only": "Home field only"}
+            stat_table(style_spread_check({n: _check["table"][k] for k, n in _rows.items()}, "Spread"), hide_index=True)
+            _ats, _far = _check["ats"]["0"], _check["ats"]["4"]
+            st.markdown(f"""
+- **The line is better.** The two are {_check['from the line']:.1f} points apart on average, and the model's side of that
+  gap covered {_ats['covered']:.0%} of the time ({_far['covered']:.0%} of the {_far['games']} games they were 4 or more
+  apart): no better than a coin flip, and betting at −110 needs 52.4%.
+- **Its points are real points.** A spread one point bigger has meant {_check['slope']['b']:.2f} points more on the
+  scoreboard, and {_check['cover']['80%']:.0%} of games ended inside its {spreads.RANGE:.0%} range.
+- **One game is mostly luck.** Even the line misses by {_l['MAE']:.1f} points on average.
+- **The playoffs** ({_check['playoffs']['Model']['games']} games): missed by {_check['playoffs']['Model']['MAE']:.1f} points,
+  the line by {_check['playoffs']['Betting line']['MAE']:.1f}.
+""")
+            stat_table(style_spread_check(_check["by season"], "Season"), hide_index=True)
+            st.caption(f"Each game projected from the weeks before it, with its week's injury reports, by the model fitted "
+                       f"on the other seasons ({_check['fitted to'] + 1} on: the model as it is, fitted before them). "
+                       "Winners leaves out ties. The line is the closing one, nflverse's. "
+                       "From `tools/validate_spread.py`.")
 
 # ---------- Availability ----------
 st.subheader("Availability", anchor="availability")
@@ -600,6 +681,11 @@ they get no edge; what a team does with them (EPA on play action, against the bl
 heavy-blitzing defense against an offense that does well against the blitz is the kind of
 matchup the table is for. Blitz EPA/play and PA EPA/play rest on fewer plays than EPA/play, so
 they're noisier.
+
+**Projected spread** (NFL) is the Season simulation's expected margin for the game: the two
+offenses' Proj. against the other defense, in points, with the players gone, last season's ratings
+(less and less as games are played) and home field. Unlike the tables it always uses the whole
+regular season so far, opponent-adjusted, which is what its weights were fitted on.
 
 **Head to head** compares like with like. Δ is {nm(away)} − {nm(home)}; whether more is better depends on
 the stat, so the tint, not the sign, says who's better.

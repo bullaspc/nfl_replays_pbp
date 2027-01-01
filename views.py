@@ -909,6 +909,92 @@ def style_matchup_table(df: pd.DataFrame, offense: str, defense: str, tints: dic
     return _centered(shown.style.apply(_colors))
 
 
+# ---------- Projected spreads ----------
+# Points at which a spread cell's color is at its strongest: a game's spread and
+# its parts, and the any-two-teams grid (best at home against worst: 15–20).
+SPREAD_FULL, SPREAD_GRID_FULL = 10.0, 16.0
+
+
+def spread_text(mu: float, home: str, away: str, decimals: int = 1) -> str:
+    """"49ers by 17.3" from the home team's expected margin; "Even" where it
+    rounds to nothing."""
+    if pd.isna(mu):
+        return ""
+    v = f"{abs(mu):.{decimals}f}"
+    return "Even" if float(v) == 0 else f"{home if mu > 0 else away} by {v}"
+
+
+def _spread_tint(mu: float, full: float = SPREAD_FULL) -> str:
+    """A spread cell: the home team's hue when it's ahead, else the away
+    team's (MATCHUP_TINTS), stronger with the points up to `full`;
+    translucent, so it reads on either theme."""
+    if pd.isna(mu) or abs(mu) < 0.05:
+        return ""
+    r, g, b = _hex_rgb(MATCHUP_TINTS[1 if mu > 0 else 0])
+    return f"background-color: rgba({r}, {g}, {b}, {0.08 + 0.62 * min(abs(mu) / full, 1.0):.2f})"
+
+
+def style_spread_board(games: pd.DataFrame, parts: list[str], picked: str | None = None):
+    """A week's projected spreads as a heat map: a game per row, its
+    projected margin and betting line, then what the projection is made of
+    (`parts`), each cell naming the team it favors and by how many points
+    ("SF 9.1"), tinted in the home (blue) or away (orange) hue. `picked` (a
+    game_id) is in bold."""
+    g = games.reset_index(drop=True)
+    cols = {"Proj.": "mu", "Line": "line", **{p: p for p in parts}}
+
+    def cell(v, h, a):
+        return "" if pd.isna(v) else "Even" if round(abs(v), 1) == 0 else f"{h if v > 0 else a} {abs(v):.1f}"
+
+    shown = pd.DataFrame({
+        "Game": [f"{a} @ {h}" + (" (N)" if n else "") for a, h, n in zip(g["away"], g["home"], g["neutral"])],
+        **{c: [cell(v, h, a) for v, h, a in zip(g[k], g["home"], g["away"])] for c, k in cols.items()},
+    })
+    shown.insert(3, "Win %", [f"{h if p >= 0.5 else a} {max(p, 1 - p):.0%}"
+                              for p, h, a in zip(g["p_home"], g["home"], g["away"])])
+    bold = ["font-weight: bold" if i == picked else "" for i in g["game_id"]]
+
+    def _colors(col):
+        tints = [_spread_tint(v) for v in g[cols[col.name]]] if col.name in cols else [""] * len(g)
+        return [f"{t}; {b}".strip("; ") for t, b in zip(tints, bold)]
+
+    return _centered(shown.style.apply(_colors))
+
+
+def style_spread_grid(pairs: pd.DataFrame, hfa: float):
+    """Any two teams as a heat map: the row team at home against the column
+    team, by how many whole points it's favored (negative: the visitor is),
+    strongest teams first."""
+    v = pairs + hfa
+    for t in v.index:
+        v.loc[t, t] = np.nan
+    styled = v.style.format(lambda x: "" if pd.isna(x) else "0" if round(x) == 0 else f"{x:+.0f}".replace("-", "−"))
+    return _centered(smap(styled, _spread_tint, full=SPREAD_GRID_FULL))
+
+
+def spread_parts_html(parts: pd.Series, home: str, away: str) -> str:
+    """What one game's projected spread is made of: a chip per part,
+    biggest first, in the heat map's colors."""
+    chips = "".join(
+        f"<span style='display:inline-block;padding:0.2rem 0.6rem;margin:0 0.35rem 0.35rem 0;border-radius:0.3rem;"
+        f"white-space:nowrap;{_spread_tint(v) or 'border:1px solid rgba(128,128,128,0.4)'}'>"
+        f"{escape(p)}: <b>{escape(spread_text(v, home, away).replace(' by ', ' '))}</b></span>"
+        for p, v in parts.reindex(parts.abs().sort_values(ascending=False).index).items() if abs(v) >= 0.05)
+    return f"<div>{chips}</div>"
+
+
+def style_spread_check(rows: dict[str, dict], head: str):
+    """tools/validate_spread.py's scores, a row each: the average miss in
+    points, the share of games within a touchdown and of winners picked
+    (and the betting line's, in the by-season rows)."""
+    cols = {"games": ("Games", "{:,.0f}"), "MAE": ("Avg miss", "{:.1f}"), "line MAE": ("Line's", "{:.1f}"),
+            "within 7": ("Within 7 pts", "{:.0%}"), "picked": ("Winners", "{:.1%}"), "line picked": ("Line's winners", "{:.1%}")}
+    d = pd.DataFrame(rows).T
+    shown = {k: v for k, v in cols.items() if k in d.columns}
+    d = d[list(shown)].rename(columns={k: n for k, (n, _) in shown.items()}).rename_axis(head).reset_index()
+    return _centered(d.style.format({n: f for n, f in shown.values()}))
+
+
 def style_situational_matchup(df: pd.DataFrame, offense: str, defense: str, tints: dict,
                               metrics: tuple[str, ...] = ("Pass SR%", "Rush SR%")):
     """A `replay_core.situational_matchup`: per metric the offense's value

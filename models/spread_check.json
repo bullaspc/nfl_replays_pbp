@@ -1,0 +1,261 @@
+{
+ "seasons": "2016-2026",
+ "fitted to": 2025,
+ "games": 2880,
+ "table": {
+  "Betting line": {
+   "games": 2880,
+   "MAE": 9.7396,
+   "RMSE": 12.6446,
+   "within 7": 0.4767,
+   "picked": 0.6679,
+   "log loss": 0.6098
+  },
+  "Model": {
+   "games": 2880,
+   "MAE": 10.1262,
+   "RMSE": 13.0731,
+   "within 7": 0.4472,
+   "picked": 0.6393,
+   "log loss": 0.6365
+  },
+  "Model, no injuries": {
+   "games": 2880,
+   "MAE": 10.2408,
+   "RMSE": 13.2163,
+   "within 7": 0.4503,
+   "picked": 0.6292,
+   "log loss": 0.6432
+  },
+  "Model, no last season": {
+   "games": 2880,
+   "MAE": 10.272,
+   "RMSE": 13.2105,
+   "within 7": 0.4451,
+   "picked": 0.6178,
+   "log loss": 0.6447
+  },
+  "EPA/play and home field": {
+   "games": 2880,
+   "MAE": 10.5709,
+   "RMSE": 13.5815,
+   "within 7": 0.4417,
+   "picked": 0.6007,
+   "log loss": 0.6637
+  },
+  "Home field only": {
+   "games": 2880,
+   "MAE": 10.98,
+   "RMSE": 14.152,
+   "within 7": 0.4375,
+   "picked": 0.5455,
+   "log loss": 0.6895
+  }
+ },
+ "slope": {
+  "b": 1.0347,
+  "se": 0.0465
+ },
+ "cover": {
+  "50%": 0.5556,
+  "80%": 0.8191,
+  "90%": 0.8993
+ },
+ "ats": {
+  "0": {
+   "games": 2806,
+   "covered": 0.4914
+  },
+  "1": {
+   "games": 2006,
+   "covered": 0.4885
+  },
+  "2": {
+   "games": 1325,
+   "covered": 0.4883
+  },
+  "3": {
+   "games": 822,
+   "covered": 0.4708
+  },
+  "4": {
+   "games": 442,
+   "covered": 0.491
+  },
+  "6": {
+   "games": 127,
+   "covered": 0.4724
+  }
+ },
+ "line weight": {
+  "gap": -0.0629,
+  "se": 0.0867
+ },
+ "from the line": 2.3111,
+ "by season": {
+  "2016": {
+   "games": 256,
+   "MAE": 9.5713,
+   "line MAE": 9.0195,
+   "picked": 0.5968,
+   "line picked": 0.6443,
+   "log loss": 0.6557,
+   "line log loss": 0.63
+  },
+  "2017": {
+   "games": 256,
+   "MAE": 10.7235,
+   "line MAE": 10.0938,
+   "picked": 0.6588,
+   "line picked": 0.7075,
+   "log loss": 0.6292,
+   "line log loss": 0.59
+  },
+  "2018": {
+   "games": 256,
+   "MAE": 10.0432,
+   "line MAE": 9.9785,
+   "picked": 0.6443,
+   "line picked": 0.6614,
+   "log loss": 0.6199,
+   "line log loss": 0.6114
+  },
+  "2019": {
+   "games": 256,
+   "MAE": 10.6816,
+   "line MAE": 10.2109,
+   "picked": 0.6339,
+   "line picked": 0.6431,
+   "log loss": 0.6516,
+   "line log loss": 0.6128
+  },
+  "2020": {
+   "games": 256,
+   "MAE": 10.0989,
+   "line MAE": 9.8301,
+   "picked": 0.6706,
+   "line picked": 0.6745,
+   "log loss": 0.6299,
+   "line log loss": 0.5948
+  },
+  "2021": {
+   "games": 272,
+   "MAE": 11.1845,
+   "line MAE": 10.7812,
+   "picked": 0.6199,
+   "line picked": 0.6236,
+   "log loss": 0.6504,
+   "line log loss": 0.6217
+  },
+  "2022": {
+   "games": 271,
+   "MAE": 8.9609,
+   "line MAE": 8.7417,
+   "picked": 0.6245,
+   "line picked": 0.6617,
+   "log loss": 0.6324,
+   "line log loss": 0.6101
+  },
+  "2023": {
+   "games": 272,
+   "MAE": 10.3986,
+   "line MAE": 9.9007,
+   "picked": 0.6103,
+   "line picked": 0.6801,
+   "log loss": 0.6507,
+   "line log loss": 0.624
+  },
+  "2024": {
+   "games": 272,
+   "MAE": 10.004,
+   "line MAE": 9.6103,
+   "picked": 0.6728,
+   "line picked": 0.7132,
+   "log loss": 0.6191,
+   "line log loss": 0.5942
+  },
+  "2025": {
+   "games": 272,
+   "MAE": 10.2028,
+   "line MAE": 9.7224,
+   "picked": 0.6384,
+   "line picked": 0.6531,
+   "log loss": 0.6405,
+   "line log loss": 0.6106
+  },
+  "2026": {
+   "games": 241,
+   "MAE": 9.4688,
+   "line MAE": 9.2075,
+   "picked": 0.6653,
+   "line picked": 0.6862,
+   "log loss": 0.6207,
+   "line log loss": 0.608
+  }
+ },
+ "by week": {
+  "1": {
+   "games": 175,
+   "MAE": 10.1298,
+   "line MAE": 10.0857,
+   "picked": 0.5814,
+   "line picked": 0.6453,
+   "log loss": 0.6554,
+   "line log loss": 0.6379
+  },
+  "2-4": {
+   "games": 524,
+   "MAE": 10.2262,
+   "line MAE": 9.7338,
+   "picked": 0.6008,
+   "line picked": 0.6154,
+   "log loss": 0.668,
+   "line log loss": 0.6388
+  },
+  "5-8": {
+   "games": 633,
+   "MAE": 10.327,
+   "line MAE": 9.9092,
+   "picked": 0.6322,
+   "line picked": 0.6614,
+   "log loss": 0.6426,
+   "line log loss": 0.616
+  },
+  "9-12": {
+   "games": 626,
+   "MAE": 9.7834,
+   "line MAE": 9.385,
+   "picked": 0.6533,
+   "line picked": 0.688,
+   "log loss": 0.6256,
+   "line log loss": 0.5998
+  },
+  "13+": {
+   "games": 922,
+   "MAE": 10.1637,
+   "line MAE": 9.8015,
+   "picked": 0.6674,
+   "line picked": 0.6928,
+   "log loss": 0.6184,
+   "line log loss": 0.5907
+  }
+ },
+ "playoffs": {
+  "Model": {
+   "games": 122,
+   "MAE": 9.7971,
+   "RMSE": 12.3207,
+   "within 7": 0.4508,
+   "picked": 0.6721,
+   "log loss": 0.6231
+  },
+  "Betting line": {
+   "games": 122,
+   "MAE": 9.5369,
+   "RMSE": 12.3061,
+   "within 7": 0.4344,
+   "picked": 0.623,
+   "log loss": 0.6147
+  }
+ }
+}
