@@ -68,7 +68,7 @@ jobs:
         if: steps.plan.outputs.build == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$RELEASE" -R "$GITHUB_REPOSITORY" --clobber out/*_current_pbp.zip
+        run: bash tools/upload_release.sh out/*_current_pbp.zip
       - name: Keep the manifest for the build jobs and the last step
         if: steps.plan.outputs.build == 'true'
         uses: actions/upload-artifact@v4
@@ -100,7 +100,7 @@ jobs:
       - name: Upload to the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$RELEASE" -R "$GITHUB_REPOSITORY" --clobber out/*.zip
+        run: bash tools/upload_release.sh out/*.zip
 
   publish:
     # The manifest goes up last, once every selection it names is there: the
@@ -109,6 +109,7 @@ jobs:
     if: needs.plan.outputs.build == 'true'
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: manifest
@@ -116,4 +117,4 @@ jobs:
       - name: Upload the manifest
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$RELEASE" -R "$GITHUB_REPOSITORY" --clobber manifest/*_current_manifest.json
+        run: bash tools/upload_release.sh manifest/*_current_manifest.json
