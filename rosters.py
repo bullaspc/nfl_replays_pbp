@@ -1,4 +1,4 @@
-"""College rosters for the Season stats Team tab's collapsed Roster section.
+"""College rosters for the Team stats page's collapsed Roster section.
 
 CFBD's season rosters through cfbfastR-data (the same file `cfb_feed.read_rosters`
 reads for the leaders' class year), with the columns that one drops: jersey,

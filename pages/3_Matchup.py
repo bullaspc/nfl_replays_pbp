@@ -144,7 +144,7 @@ with st.sidebar:
                       key="_mu_adjust",
                       help="Opponent-adjusted: each offense's numbers less the average strength "
                            "of the defenses it faced, and each defense's less that of the "
-                           "offenses it faced, as on the Season stats page.")
+                           "offenses it faced, as on the Team stats page.")
     weeks = (reg_weeks[0], reg_weeks[-1]) if reg_weeks else (0, 0)
     if len(reg_weeks) > 1:
         weeks = st.select_slider("Regular-season weeks", options=reg_weeks, value=weeks,
@@ -544,7 +544,7 @@ for col, team in zip(st.columns(2), (away, home)):
                                               player_dists, player_min[kind]),
                            hide_index=True)
 st.caption("Season totals over the same games. SR%, aDOT and EPA/play are colored against the "
-           "season's players with enough plays, as on the Season stats page. **Status** is the "
+           "season's players with enough plays, as on the Player stats page. **Status** is the "
            "player's game status on this week's injury report, where he has one."
            + (f" {draft_note(season)}." if draft_board else ""))
 
@@ -570,10 +570,10 @@ if league is leagues.COLLEGE:
 st.divider()
 with st.expander("How to read this", expanded=False, key="_mu_exp_howto"):
     st.markdown(f"""
-**Data.** The Season stats page's numbers, over the finished games picked in the sidebar (and
+**Data.** The Team stats page's numbers, over the finished games picked in the sidebar (and
 any postseason games played so far); the game previewed hasn't been played. Teams with fewer than
 {SEASON_MIN_PLAYS} plays in the selection aren't ranked. Opponent-adjusted (the default here) takes
-each team's schedule out, as on the Season stats page.
+each team's schedule out, as on the Team stats page.
 
 **Matchups** set one team's offense against the other's defense. Every value is ranked among the
 {n_teams} teams and turned into a percentile (100 = best). **Edge** is the offense's percentile less the
