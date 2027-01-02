@@ -52,10 +52,10 @@ STATS_VIEWS = {
     "sim": "🎲 Season simulation: playoff odds",
 }
 STATS_PAGES = {
-    "teams": ("pages/1_Team_stats.py", "_ss_league"),
-    "players": ("pages/2_Player_stats.py", "_ss_league"),
-    "matchup": ("pages/3_Matchup.py", "_mu_league"),
-    "sim": ("pages/4_Season_simulation.py", "_sim_league"),
+    "teams": ("app_pages/1_Team_stats.py", "_ss_league"),
+    "players": ("app_pages/2_Player_stats.py", "_ss_league"),
+    "matchup": ("app_pages/3_Matchup.py", "_mu_league"),
+    "sim": ("app_pages/4_Season_simulation.py", "_sim_league"),
 }
 
 

@@ -1,6 +1,6 @@
 """
-Football Tape-Delay Replay Boxscore
------------------------------------
+Football Game Boxscore
+----------------------
 A spoiler-free way to follow an NFL or college football game on tape delay.
 
 You tell the app:
@@ -8,13 +8,13 @@ You tell the app:
   2. When you started watching (i.e. your personal "kickoff")
 The app reveals plays, score, and stats only up to your current viewing point.
 
-This file is the page: sidebar, play cursor and sections. Where the games
+This file is the replay page (app.py holds the menu): sidebar, play cursor and sections. Where the games
 come from is in leagues.py, the stats in replay_core.py, and table styling,
 figures and the time bar in views.py.
 
 Run with:
     pip install -r requirements.txt
-    streamlit run nfl_replay_app.py
+    streamlit run app.py
 """
 
 import os
@@ -60,7 +60,7 @@ from views import (draft_note,
     timeout_pips, EPA_FLOW_VIEWS, epa_flow_figure, wp_area_figure,
 )
 
-st.set_page_config(page_title="Football Replay Boxscore", layout="wide", page_icon="🏈")
+st.set_page_config(page_title="Football Game Boxscore", layout="wide", page_icon="🏈")
 
 
 # Charts a swipe scrolls past: no toolbar, and no drag-to-zoom or pan, which
@@ -205,7 +205,9 @@ mobile_css()
 # to be live (`live_open`, below), since the game isn't known yet.
 with st.container(key="page_head"):
     _head_title, _head_tagline = st.empty(), st.empty()
-    _head_title.title(league.title)
+    # Written here, not read from league.title: a change in leagues.py makes
+    # GitHub Actions rebuild the whole season store.
+    _head_title.title("🏈 NFL Game Boxscore" if league is leagues.NFL else "🏈 College Football Game Boxscore")
     _head_tagline.caption("Spoiler-free boxscore that unlocks as your broadcast progresses.")
 
 with st.sidebar:

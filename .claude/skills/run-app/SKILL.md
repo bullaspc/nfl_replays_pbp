@@ -1,6 +1,6 @@
 ---
 name: run-app
-description: Launch the Streamlit app and check for startup errors. Use after any edit to nfl_replay_app.py to verify the app starts cleanly.
+description: Launch the Streamlit app and check for startup errors. Use after any edit to app.py, nfl_replay_app.py or a page to verify the app starts cleanly.
 ---
 
 Run the following steps:
@@ -12,7 +12,7 @@ Run the following steps:
 
 2. Start the app in the background and capture output for 8 seconds:
    ```bash
-   streamlit run nfl_replay_app.py --server.headless true 2>&1 &
+   streamlit run app.py --server.headless true 2>&1 &
    sleep 8
    ```
 

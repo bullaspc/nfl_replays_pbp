@@ -1,13 +1,13 @@
 """Cloud Run entrypoint: the replay app plus /sitemap.xml, /robots.txt and a
 real <title> and meta description on each page.
 
-`streamlit run serve.py` serves nfl_replay_app.py (and pages/) exactly as
-`streamlit run nfl_replay_app.py` does; st.App only adds routes, which a plain
+`streamlit run serve.py` serves app.py (the menu over nfl_replay_app.py and
+app_pages/) exactly as `streamlit run app.py` does; st.App only adds routes, which a plain
 Streamlit app can't serve at the site's root. Streamlit sends every page the
 same index.html ("<title>Streamlit</title>") and fills it in with JavaScript,
 so each page in PAGES gets that file with its own title, description,
 canonical URL and Open Graph tags, which search engines and link previews
-read without running the app. Local runs can keep using nfl_replay_app.py.
+read without running the app. Local runs can keep using app.py.
 SITE_URL (e.g. https://football.example.com) fixes the URLs written; without
 it they follow the request's host and scheme (Cloud Run sends
 X-Forwarded-Proto: https).
@@ -65,6 +65,11 @@ PAGES = {
         "The 2027 NFL draft by consensus: each prospect's projected pick, round and "
         "likeliest team from many mock drafts, weighted by the analyst's reputation.",
     ),
+    "/General_manager": (
+        "NFL general manager: contracts, free agents, trades and draft value",
+        "Every NFL team's contracts, free agents, trades and draft picks, and what its cap "
+        "hits buy in snaps and EPA by player and by draft, free agency or trade.",
+    ),
     "/Ask_the_data": (
         "Ask the data: NFL & college football history, answered with stats",
         "Ask any football question in plain words, from Tom Brady's worst game by EPA "
@@ -79,10 +84,10 @@ MOVED = {"/Season_stats": "/Team_stats"}
 
 
 def page_paths() -> list[str]:
-    """The site's page URLs: / and one per pages/ file, named as Streamlit
+    """The site's page URLs: / and one per app_pages/ file, named as Streamlit
     names them ("1_Team_stats.py" -> "/Team_stats")."""
     paths = ["/"]
-    for f in sorted((HERE / "pages").glob("*.py")):
+    for f in sorted((HERE / "app_pages").glob("*.py")):
         paths.append("/" + re.sub(r"^\d+_", "", f.stem))
     return paths
 
@@ -149,7 +154,7 @@ async def robots(request):
     return PlainTextResponse(f"User-agent: *\nAllow: /\n\nSitemap: {_base(request)}/sitemap.xml\n")
 
 
-app = st.App(HERE / "nfl_replay_app.py", routes=[
+app = st.App(HERE / "app.py", routes=[
     Route("/sitemap.xml", sitemap),
     Route("/robots.txt", robots),
     *(_page(p) for p in PAGES),
