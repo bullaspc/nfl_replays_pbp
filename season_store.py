@@ -16,10 +16,10 @@ Per (league, season):
   ranked teams and the selections kept;
 - one bundle per selection (`stored_selections()`): regular-season weeks 1–k
   for every k, the whole season with the postseason, and the postseason alone.
-  Each holds the tables as played ("raw"), opponent-adjusted ("adj") and
-  opponent-adjusted without garbage time ("gt_adj": `GARBAGE`, the situation
-  filter used most), plus the league-wide numbers the Team tab sets a team
-  against ("extras");
+  Each holds the tables as played ("raw") and opponent-adjusted ("adj"), plus
+  the league-wide numbers the Team tab sets a team against ("extras"); the
+  whole season's (`whole_season()`) also the opponent-adjusted tables without
+  garbage time ("gt_adj": `GARBAGE`, the situation filter used most);
 - a "season" bundle: what splits by game, so any weeks can be taken from it
   (each game's EPA/play and charting, every 4th down graded, the player ids);
 - "pbp": the mapped play-by-play, from which the pages read one team's games.
@@ -85,6 +85,12 @@ def stored_selections(reg_weeks: list[int], has_post: bool = True) -> list[tuple
     first, last = reg_weeks[0], reg_weeks[-1]
     out = [("Regular season", (first, k)) for k in reg_weeks]
     return out + ([("Both", (first, last)), ("Postseason", (first, last))] if has_post else [])
+
+
+def whole_season(part: str, weeks: tuple[int, int], reg_weeks: list[int]) -> bool:
+    """Whether a selection runs from the season's first week to its last, with
+    or without the postseason: the ones kept without garbage time too."""
+    return part != "Postseason" and tuple(weeks) == (reg_weeks[0], reg_weeks[-1])
 
 
 def lookup(reg_weeks: list[int], has_post: bool, weeks: tuple[int, int], part: str) -> str | None:

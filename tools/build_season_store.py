@@ -8,9 +8,8 @@ Finished seasons (.github/workflows/season_store.yml, release season-store-v2):
 
 League defaults to NFL, out_dir to ./season_store_out. A season that isn't over
 yet (`League.season_final`) is skipped. About 20 selections a season, each
-built from scratch like the app builds it: as played, opponent-adjusted and
-opponent-adjusted without garbage time (~20 s each for the NFL, ~100 s for
-college).
+built from scratch like the app builds it: as played and opponent-adjusted,
+and for the whole season also opponent-adjusted without garbage time.
 
     python tools/build_season_store.py baselines 2015 2026 [out_dir] [league]
 
@@ -59,20 +58,23 @@ def _teams(league: leagues.League, season: int, stamp: str):
 
 
 def build_selection(league: leagues.League, season: int, stamp: str, part: str, weeks: tuple[int, int],
-                    data_stamp: str | None = None) -> bytes:
+                    reg_weeks: list[int], data_stamp: str | None = None) -> bytes:
     """One selection's bundle: its tables (`season_store.VARIANTS`) and its
-    league-wide numbers (`season_store.FILTERS`)."""
+    league-wide numbers (`season_store.FILTERS`), without garbage time only
+    over the whole season."""
+    filters = {k: f for k, f in season_store.FILTERS.items()
+               if f == leagues.core.NO_FILTER or season_store.whole_season(part, weeks, reg_weeks)}
     code = leagues._CODE_VERSION
     members = {}
     # Both variants as played and adjusted come from one pass.
-    for play_filter in dict.fromkeys(f for f, _ in season_store.VARIANTS.values()):
+    for play_filter in filters.values():
         names = {adj: k for k, (f, adj) in season_store.VARIANTS.items() if f == play_filter}
         built = leagues._build_tables(league.name, season, stamp, weeks, part, play_filter, None, tuple(names))
         for adj, name in names.items():
             if not leagues._whole_tables(built[adj], league.name, season):
                 sys.exit(f"{league.name} {season}: the teams or FTN's charting couldn't be read")
             members[name] = season_store.pack_tables(built[adj], code)
-    for name, play_filter in season_store.FILTERS.items():
+    for name, play_filter in filters.items():
         members[f"extras_{name}"] = season_store.pack_tree(
             leagues.season_extras(league, season, stamp, weeks, part, play_filter), code)
     return season_store.pack_bundle(members, code, data_stamp)
@@ -108,7 +110,8 @@ def build(league: leagues.League, season: int, out: Path) -> None:
     for part, weeks in season_store.stored_selections(index.reg_weeks, index.has_post):
         t = time.time()
         name = season_store.selection_name(part, weeks)
-        (out / _name(league, season, name)).write_bytes(build_selection(league, season, stamp, part, weeks))
+        (out / _name(league, season, name)).write_bytes(
+            build_selection(league, season, stamp, part, weeks, index.reg_weeks))
         built.append(name)
         print(f"{league.name} {season} {name}: {time.time() - t:.1f}s", flush=True)
     # Written last: the app only looks for the selections once it sees this.
@@ -127,7 +130,7 @@ def build_baselines(league: leagues.League, season: int, out: Path) -> None:
 
 
 # ---------- The season under way ----------
-# Parallel build jobs: ~20 selections, ~20 s each for the NFL, ~100 s for college.
+# Parallel build jobs: ~20 selections each.
 CHUNKS = {"NFL": 2, "College football": 6}
 
 
@@ -218,7 +221,7 @@ def build_current(league: leagues.League, chunk: int, chunks: int, manifest_path
     for name in sorted(m["selections"], key=lambda n: -by_name[n][1][1])[chunk::chunks]:
         t = time.time()
         (out / _name(league, season, name, m["build"])).write_bytes(
-            build_selection(league, season, stamp, *by_name[name], data_stamp=stamp))
+            build_selection(league, season, stamp, *by_name[name], index.reg_weeks, stamp))
         print(f"{league.name} {season} {name}: {time.time() - t:.1f}s", flush=True)
     if _fresh_stamps(league) != stamps:
         sys.exit(f"{league.name} {season}: the data changed during the build; the next run builds it")
