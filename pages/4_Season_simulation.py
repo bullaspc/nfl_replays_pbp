@@ -126,7 +126,7 @@ def _run(season: int, stamp: str, avail_stamp: str, as_of: int | None, results: 
 
 try:
     with st.spinner(f"Playing out the {season} season {sim.SIM_RUNS:,} times…"):
-        inp, left, changes, res, span = _run(season, stamp, avail_stamp, as_of,
+        inp, left, changes, res, span = _run(season, leagues.data_stamp(league, season, stamp), avail_stamp, as_of,
                                              sim.results_key(sched.loc[sched["result"].notna(), "game_id"])
                                              + sim.live_key(sched), live)
 except leagues.GameLoadError as e:

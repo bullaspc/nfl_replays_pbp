@@ -9,8 +9,6 @@ doesn't make the season store rebuild.
 """
 from __future__ import annotations
 
-import json
-
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
@@ -19,9 +17,7 @@ import streamlit as st
 import cfp_sim
 import leagues
 import spoilers
-import replay_core as core
 import season_sim as sim
-import season_store
 from replay_core import SEASON_MIN_PLAYS, season_qualified
 from views import full_bracket_html, prob_text, section_nav, stat_table, style_seed_odds, style_sim_table
 
@@ -90,65 +86,28 @@ def prior_ratings(season: int) -> pd.Series | None:
     return t["offense"]["EPA/play"] - t["defense"]["EPA/play"]
 
 
-# The current season's store (leagues' "current_*" files), read here even when
-# it was built from an older data stamp than the app's: the workflow runs a few
-# times a day, sportsdataverse rebuilds more often, and the fallback builds the
-# whole season (1.6 GB at peak, which crashed Streamlit Community Cloud). The
-# schedule's finals stay current; the numbers lag a rebuild at most. Kept here,
-# outside leagues._CODE_FILES, so it doesn't change the store's code hash.
-@st.cache_data(ttl=300, show_spinner=False)
-def _store_manifest(season: int) -> dict | None:
-    data = leagues._store_get(season_store.asset_name(COLLEGE.name, season, season_store.current("manifest")))
-    try:
-        manifest = json.loads(data) if data else None
-    except ValueError:
-        return None
-    if manifest and manifest.get("code") == leagues._CODE_VERSION and manifest.get("reg_weeks"):
-        return manifest
-    return None
-
-
-@st.cache_data(max_entries=4, ttl=300, show_spinner=False)
-def _store_tables(season: int, manifest: dict, weeks: tuple[int, int]) -> dict | None:
-    """The regular season's opponent-adjusted tables over `weeks` from the
-    store, any data stamp (files mid-republish can be a rebuild newer), or None."""
-    name = season_store.lookup(manifest, weeks, "Regular season", core.NO_FILTER, None, True)
-    data = name and leagues._store_get(season_store.asset_name(COLLEGE.name, season, season_store.current(name)))
-    try:
-        return season_store.unpack_tables(data, leagues._CODE_VERSION) if data else None
-    except Exception:
-        return None
-
-
 @st.cache_data(max_entries=4, show_spinner=False, ttl=6 * 3600)
-def _run(season: int, stamp: str, as_of: int | None, results: str, live: bool = False):
+def _run(season: int, data: str, _stamp: str, as_of: int | None, results: str, live: bool = False):
     """The college simulation for a season from a week (None: now), cached by
-    the data's stamp and the games finished so far (`results`, so a new final
+    its numbers' stamp (`data`, `leagues.data_stamp()` of the release's now) and the games finished so far (`results`, so a new final
     or a new score of a game counted in progress redoes it; `live`: games in
     progress count at their score): (CollegeInput, games left, CollegeResult,
     the weeks the numbers cover)."""
     model = cfp_sim.load_model()
     sched = (_live_schedule if live else _schedule)(season)
-    ids = leagues.load_cfb_team_ids(season, stamp)
-    final = COLLEGE.season_final(season)
-    stored = cfp_sim.stored_tables(season) if final else None  # tools/build_cfb_sim_inputs.py
-    manifest = None if final else _store_manifest(season)
+    ids = leagues.load_cfb_team_ids(season, _stamp)
+    stored = cfp_sim.stored_tables(season) if COLLEGE.season_final(season) else None  # tools/build_cfb_sim_inputs.py
     if stored is not None:
         played = sorted(int(w) for w in stored["through"].unique())
-    elif manifest:
-        played = [int(w) for w in manifest["reg_weeks"]]
     else:
-        pbp = COLLEGE.season_pbp(season, stamp)
-        played = sorted(int(w) for w in pbp.loc[~pbp["postseason"], "week"].dropna().unique())
+        played = leagues.season_index(COLLEGE, season, data).reg_weeks
     weeks = [w for w in played if as_of is None or w < as_of]
     off = def_ = None
     if weeks:
         pair = cfp_sim.tables_through(stored, weeks[-1], model) if stored is not None else None
         if pair is None:
-            tables = manifest and _store_tables(season, manifest, (weeks[0], weeks[-1]))
-            if not tables:
-                tables = leagues.season_tables(COLLEGE, season, stamp, (weeks[0], weeks[-1]), "Regular season",
-                                               "Opponent-adjusted")
+            tables = leagues.season_tables(COLLEGE, season, data, (weeks[0], weeks[-1]), "Regular season",
+                                           "Opponent-adjusted")
             pair = tables["offense"], tables["defense"]
         off = season_qualified(pair[0], SEASON_MIN_PLAYS)
         def_ = season_qualified(pair[1], SEASON_MIN_PLAYS)
@@ -261,7 +220,8 @@ def render(latest_season: int) -> None:
     stamp = COLLEGE.stamp()
     try:
         with st.spinner(f"Playing out the {season} season {sim.SIM_RUNS:,} times…"):
-            inp, left, res, span = _run(season, stamp, as_of, _run_key(sched), live)
+            inp, left, res, span = _run(season, leagues.data_stamp(COLLEGE, season, stamp), stamp, as_of,
+                                        _run_key(sched), live)
     except leagues.GameLoadError as e:
         st.title(f"🎲 {season} college football simulation")
         st.warning(str(e))

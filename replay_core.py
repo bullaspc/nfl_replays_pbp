@@ -2917,20 +2917,20 @@ def game_epa(pbp: pd.DataFrame) -> pd.Series:
     return scrimmage["epa"].fillna(0).groupby([scrimmage["game_id"], scrimmage["posteam"]]).mean()
 
 
-def team_schedule(games: pd.DataFrame, plays: pd.DataFrame, team: str,
+def team_schedule(games: pd.DataFrame, epa: pd.Series, team: str,
                   upcoming: pd.DataFrame | None = None) -> pd.DataFrame:
     """`team`'s games in `games` (whole games, for the final score), in
     order: Week, Opp ("vs BUF" / "@ BUF"), Result ("W 27–20"), its offense's
-    EPA/play, what its defense allowed and Net (offense − defense), over
-    `plays` (the same games, maybe filtered to some situations). `_off_pct`
-    / `_def_pct` are each one's 0–100 percentile (100 = best) among every
-    team-game in `plays`, `_game_id` the game (for its link). Then its games
+    EPA/play, what its defense allowed and Net (offense − defense), from
+    `epa` (`game_epa()` over every team's plays in the selection, maybe
+    filtered to some situations). `_off_pct` / `_def_pct` are each one's
+    0–100 percentile (100 = best) among every team-game in `epa`, `_game_id` the game (for its link). Then its games
     in `upcoming` (`League.upcoming`'s rows), with the kickoff date as Result
     and no EPA or `_game_id`."""
     mine = games[(games["home_team"] == team) | (games["away_team"] == team)]
     cols = ["Week", "Opp", "Result", "Off EPA/play", "Def EPA/play", "Net", "_off_pct", "_def_pct",
             "_game_id"]
-    rows = _played_rows(mine, plays, team) if not mine.empty else []
+    rows = _played_rows(mine, epa, team) if not mine.empty else []
     if upcoming is not None and not upcoming.empty:
         ahead = upcoming[((upcoming["home_team"] == team) | (upcoming["away_team"] == team))
                          & ~upcoming["game_id"].isin(mine["game_id"])]
@@ -2946,14 +2946,13 @@ def team_schedule(games: pd.DataFrame, plays: pd.DataFrame, team: str,
     return pd.DataFrame(rows, columns=cols)
 
 
-def _played_rows(mine: pd.DataFrame, plays: pd.DataFrame, team: str) -> list:
+def _played_rows(mine: pd.DataFrame, epa: pd.Series, team: str) -> list:
     """`team_schedule`'s rows for the games in `mine`."""
     g = mine.groupby("game_id").agg(
         week=("week", "first"), postseason=("postseason", "first"),
         home_team=("home_team", "first"), away_team=("away_team", "first"),
         home_pts=("total_home_score", "max"), away_pts=("total_away_score", "max"),
     ).reset_index().sort_values(["postseason", "week", "game_id"], kind="stable")
-    epa = game_epa(plays)
     dist = np.sort(epa.dropna().to_numpy())
     rows = []
     for r in g.itertuples(index=False):

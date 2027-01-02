@@ -21,7 +21,9 @@ import fresh  # reload modules a hot update left stale, before importing from th
 fresh.reload_stale()
 import leagues
 import season_view
+import season_sim
 import spoilers
+import spreads
 from rosters import load_roster, roster_groups, roster_table
 from replay_core import (
     SEASON_ADJUST_SKIP, SEASON_VOLUME, MIDDLE8_SECS, FUMBLE_RECOVERY_RATE, INT_PER_PASS_DEFENSED,
@@ -45,7 +47,8 @@ from views import (
     style_defense_table, style_injury_report, style_chart_games, style_player_table,
     style_season_table, style_snap_table, style_sr_table, style_team_chart, style_team_season,
     style_team_schedule, style_weekly_snaps, style_team_compare, style_teams_compare,
-    style_fourth_downs, style_fourth_summary, style_coach_table,
+    style_fourth_downs, style_fourth_summary, style_coach_table, style_spread_board,
+    style_spread_check, style_spread_grid,
 )
 
 st.set_page_config(page_title="Team Stats", layout="wide", page_icon="📊")
@@ -245,7 +248,10 @@ def _teams_multi(which: str, side: str, cols: list[str], sort_by: str):
     return table, ranks
 
 
-tab_teams, tab_team = st.tabs(["Teams", "Team"])
+# The spreads (NFL) are projected only once their tab is opened.
+has_spreads = league is leagues.NFL and season >= spreads.FIRST_SEASON
+tab_teams, tab_team, *tab_spreads = st.tabs(["Teams", "Team"] + (["Spreads"] if has_spreads else []),
+                                            key=f"_ss_tabs_{has_spreads}", on_change="rerun")
 
 # ---------- Teams ----------
 with tab_teams:
@@ -314,11 +320,12 @@ with tab_teams:
 with tab_team:
     team = st.selectbox("Team", shown_teams, format_func=_nm, key=f"_ss_team_{league.name}")
     team_name = _nm(team)
+    # Only this team's games: the season's whole play-by-play takes up to 400 MB.
     # Whole games, for the final score and the snap counts; with no situation
-    # filter they're also the situation's plays (one copy of the season, not two).
-    all_plays = leagues.season_plays(league, season, stamp, weeks, part)
+    # filter they're also the situation's plays.
+    all_plays = leagues.season_plays(league, season, stamp, weeks, part, teams=(team,))
     sit_plays = (all_plays if play_filter == NO_FILTER else
-                 leagues.season_plays(league, season, stamp, weeks, part, play_filter))
+                 leagues.season_plays(league, season, stamp, weeks, part, play_filter, teams=(team,)))
     pbp = venue_plays(sit_plays, VENUES[venue])
     # The tab runs about fifteen phone screens: one sticky row of links to its sections.
     team_charting = any(c in team_tables["offense"].columns for c in CHART_ROWS)
@@ -397,13 +404,14 @@ with tab_team:
         upcoming = None  # no weather before kickoff
     if spoiler_week is not None and not play_filter.weather:
         # Games past the spoiler line are listed like games still to play: no score.
-        _g = league.games(season, stamp)
+        _g = league.week_list(season, stamp)
         _g = _g[(spoilers.game_weeks(league, _g) >= spoiler_week)
                 & ~_g["game_id"].isin(upcoming["game_id"] if upcoming is not None else [])]
         upcoming = pd.concat([_g, upcoming]) if upcoming is not None else _g
     if upcoming is not None and VENUES[venue] and not upcoming.empty:
         upcoming = upcoming[upcoming[VENUES[venue]] == team]
-    schedule = team_schedule(sel_games, sit_plays, team, upcoming)
+    schedule = team_schedule(sel_games, leagues.season_game_epa(league, season, stamp, weeks, part, play_filter),
+                             team, upcoming)
     if schedule.empty:
         st.caption("No games in this selection.")
     else:
@@ -420,7 +428,10 @@ with tab_team:
                    "green = top, red = bottom.")
     st.markdown("<span id='ss-situations'></span>**Situational success rates**",
                 unsafe_allow_html=True)
-    sr, counts = situational_table(pbp, [team, None], subtotals=True)
+    sr, counts = situational_table(pbp, [team], subtotals=True)
+    league_sr, league_counts = leagues.season_league_situations(league, season, stamp, weeks, part,
+                                                                play_filter, venue)
+    sr, counts = sr.join(league_sr), {**counts, **league_counts}
     if team in tables["situational_team"].index:  # raw, or adjusted for the defenses faced
         own = tables["situational_team"].loc[team]
         for (label, metric), v in own.items():
@@ -750,6 +761,76 @@ with tab_team:
                     "ST), **Starter** his slot on the latest depth chart; **Snaps out** adds up the "
                     "out-or-doubtful players' shares of the unit's phase (1.0 = one full-time player). "
                     f"From {avail.source}.")
+
+# ---------- Spreads ----------
+# The Season simulation's game model (NFL): every game left and any two teams,
+# from the weeks before the spoiler line. The Matchup page shows one game's.
+def _spreads() -> None:
+    with st.spinner("Projecting the spreads…"):
+        board = spreads.board(season, stamp, spoiler_week)
+    if board is None:
+        st.caption("The spreads need the game model and nflverse's schedule, and one couldn't be read.")
+        return
+    span = board.span
+    st.caption("The Season simulation's model, as on the Matchup page. "
+               + (f"From {season}'s regular-season weeks {span[0]}–{span[1]}, opponent-adjusted"
+                  if span else "No games played yet this season, so last season's ratings")
+               + ", whatever the sidebar's games, weeks, situation and stats.")
+    ahead = sorted(int(w) for w in board.games["week"].unique()) if len(board.games) else []
+    st.markdown("**Every game's spread and what it's made of**")
+    if not ahead:
+        st.caption(f"No games left to play in the {season} season.")
+    else:
+        wk = st.selectbox("Week", ahead, format_func=lambda w: f"Week {w}", key=f"_ss_spread_week_{season}_{ahead[0]}")
+        stat_table(style_spread_board(board.games[board.games["week"] == wk], season_sim.PARTS),
+                   hide_index=True, pin="Game")
+        st.caption("Each cell names the team it favors and by how many points: blue for the home team, orange for the "
+                   "visitors, stronger the more points. **Proj.** is the model's spread, **Line** the betting line (not "
+                   "used by the model). **Offense** and **Defense** compare the two teams' EPA/play and points per drive, "
+                   "**Last season** their ratings then (it counts less as games are played), **Players out** the injury "
+                   "report's Out and Doubtful and the players off the roster since the season numbers.")
+    st.markdown("**Any two teams**")
+    later = season_sim.load_model()["decay"]
+    stat_table(style_spread_grid(board.pairs, board.hfa))
+    st.caption(f"The team on the left at home against the team on top: **+7** is the home team by 7, **−7** the "
+               f"visitors. Strongest teams first. At a neutral site, take {board.hfa:.0f} points off. "
+               + (f"For a game further ahead, players off the roster count for {later['roster'][-1]:.0%} and the "
+                  f"injury report's for {later['report'][-1]:.0%}: the shares usually still out two months on."
+                  if board.roster_moves else
+                  "Players out aren't counted here once the regular season is over."))
+
+    _check = spreads.load_check()
+    if _check:
+        _m, _l = _check["table"]["Model"], _check["table"]["Betting line"]
+        st.markdown(f"**How good is it?** Over {_m['games']:,} games it hadn't seen ({_check['seasons'].replace('-', '–')}), "
+                    f"the model missed the final margin by **{_m['MAE']:.1f}** points on average and picked "
+                    f"**{_m['picked']:.0%}** of winners; the betting line, {_l['MAE']:.1f} and {_l['picked']:.0%}.")
+        with st.expander("The model against the results and the betting line", expanded=False, key="_ss_exp_spread_check"):
+            _rows = {"Betting line": "Betting line", "Model": "This model", "Model, no injuries": "… without injuries",
+                     "Model, no last season": "… without last season", "Home field only": "Home field only"}
+            stat_table(style_spread_check({n: _check["table"][k] for k, n in _rows.items()}, "Spread"), hide_index=True)
+            _ats, _far = _check["ats"]["0"], _check["ats"]["4"]
+            st.markdown(f"""
+- **The line is better.** The two are {_check['from the line']:.1f} points apart on average, and the model's side of that
+  gap covered {_ats['covered']:.0%} of the time ({_far['covered']:.0%} of the {_far['games']} games they were 4 or more
+  apart): no better than a coin flip, and betting at −110 needs 52.4%.
+- **Its points are real points.** A spread one point bigger has meant {_check['slope']['b']:.2f} points more on the
+  scoreboard, and {_check['cover']['80%']:.0%} of games ended inside its {spreads.RANGE:.0%} range.
+- **One game is mostly luck.** Even the line misses by {_l['MAE']:.1f} points on average.
+- **The playoffs** ({_check['playoffs']['Model']['games']} games): missed by {_check['playoffs']['Model']['MAE']:.1f} points,
+  the line by {_check['playoffs']['Betting line']['MAE']:.1f}.
+""")
+            stat_table(style_spread_check(_check["by season"], "Season"), hide_index=True)
+            st.caption(f"Each game projected from the weeks before it, with its week's injury reports, by the model fitted "
+                       f"on the other seasons ({_check['fitted to'] + 1} on: the model as it is, fitted before them). "
+                       "Winners leaves out ties. The line is the closing one, nflverse's. "
+                       "From `tools/validate_spread.py`.")
+
+
+for _tab in tab_spreads:  # none for college or before the model's first season
+    with _tab:
+        if _tab.open:
+            _spreads()
 
 # ---------- Methodology ----------
 _bands = {lbl.split(" · ")[1]: dist for lbl, _, dist in SR_SITUATIONS}

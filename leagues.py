@@ -187,14 +187,17 @@ class League:
     def season_pbp(self, season: int, stamp: str) -> pd.DataFrame:
         """Every finished game of `season` published so far (PBP_COLS), plus
         `postseason` (bool), for the Season stats page. Raises
-        GameLoadError if the season isn't published. A finished season
-        (`season_final`) is read from the disk cache after the first time."""
-        if self.season_final(season):
+        GameLoadError if the season isn't published. Up to 400 MB in memory:
+        a page that needs the season's games, teams or weeks takes
+        `season_index()`, and one that needs some teams' plays
+        `season_plays(teams=)`, which don't load it."""
+        key = data_stamp(self, season, stamp)
+        if key == FINAL:
             return _final_season_pbp(self.name, season)
-        return self._season_pbp(season, stamp)
+        return self._season_pbp(season, key)
 
     def _season_pbp(self, season: int, stamp: str) -> pd.DataFrame:
-        """`season_pbp` from the published data."""
+        """`season_pbp` from the season store or the published data."""
         raise NotImplementedError
 
     def season_final(self, season: int) -> bool:
@@ -207,7 +210,16 @@ class League:
     def season_teams(self, season: int, stamp: str) -> pd.Series:
         """The teams the Season stats page ranks, abbreviation → group
         (`season_group_label`): NFL divisions, FBS conferences."""
+        return season_index(self, season, stamp).teams
+
+    def _season_teams(self, season: int, stamp: str) -> pd.Series:
+        """`season_teams` from the published data."""
         raise NotImplementedError
+
+    def week_list(self, season: int, stamp: str) -> pd.DataFrame:
+        """`games()` without what needs the play-by-play (its labels, weather
+        and source): the games kicked off, their weeks, dates and teams."""
+        return self.games(season, stamp)
 
     def upcoming(self, season: int, stamp: str) -> pd.DataFrame:
         """The season's games not played yet, for the Matchup page, in week
@@ -625,6 +637,11 @@ def load_schedule(season: int) -> pd.DataFrame:
         return pd.DataFrame()
 
 
+def _kicked_off(sched: pd.DataFrame) -> pd.Series:
+    """The schedule's games from today or before that ESPN's feed has."""
+    return (sched["gameday"] <= date.today().isoformat()) & sched["espn"].notna()
+
+
 def list_games(pbp: pd.DataFrame, sched: pd.DataFrame) -> pd.DataFrame:
     """One row per game with date, teams, game_id and data source.
 
@@ -636,8 +653,7 @@ def list_games(pbp: pd.DataFrame, sched: pd.DataFrame) -> pd.DataFrame:
     if not sched.empty:
         g = sched.copy()
         g["game_date"] = g["gameday"]
-        today = date.today().isoformat()
-        g = g[(g["game_id"].isin(published)) | ((g["gameday"] <= today) & g["espn"].notna())]
+        g = g[g["game_id"].isin(published) | _kicked_off(g)]
         g["source"] = np.where(g["game_id"].isin(published), "nflfastR", "live")
         g = g.sort_values(["week", "gameday", "gametime"])
     elif not pbp.empty:
@@ -783,6 +799,12 @@ def load_team_divisions() -> dict[str, str]:
 @st.cache_resource(max_entries=2)
 def _nfl_season_pbp(season: int, stamp: str) -> pd.DataFrame:
     _forget_older_stamp(_nfl_season_pbp, season, stamp)
+    return _season_frame("NFL", season, stamp, lambda: _map_nfl_season(season, stamp),
+                         # not when load_pbp served an older copy for want of a download
+                         keep=lambda: (season, stamp) not in _PBP_FAILED)
+
+
+def _map_nfl_season(season: int, stamp: str) -> pd.DataFrame:
     pbp = load_pbp(season, stamp)
     sched = load_schedule(season)
     if not sched.empty and "game_type" in sched.columns:
@@ -1029,17 +1051,28 @@ class NFLLeague(League):
         except ValueError as e:
             raise GameLoadError(str(e)) from e
 
-    def season_teams(self, season: int, stamp: str) -> pd.Series:
+    def _season_teams(self, season: int, stamp: str) -> pd.Series:
         divisions = load_team_divisions()
         teams = sorted(self.season_pbp(season, stamp)["posteam"].dropna().unique())
         return pd.Series({t: divisions.get(t, "") for t in teams}, dtype=object)
 
-    def upcoming(self, season: int, stamp: str) -> pd.DataFrame:
+    def week_list(self, season: int, stamp: str) -> pd.DataFrame:
+        # From the schedule: games() reads the whole play-by-play for its weather icons.
+        sched = load_schedule(season)
+        if sched.empty:
+            return self.games(season, stamp)
+        g = sched[sched["game_id"].isin(self._published(season, stamp)) | _kicked_off(sched)]
+        return g.assign(week_label="Week " + g["week"].astype(int).astype(str), game_date=g["gameday"])
+
+    def _published(self, season: int, stamp: str) -> set:
+        """The published games' ids, none if there's no play-by-play (yet)."""
         try:
-            published = set(load_pbp(season, stamp)["game_id"])
-        except ValueError:  # nothing published yet (or no download): games without a result
-            published = set()
-        return upcoming_games(load_schedule(season), published)
+            return set(season_index(self, season, stamp).games["game_id"])
+        except GameLoadError:
+            return set()
+
+    def upcoming(self, season: int, stamp: str) -> pd.DataFrame:
+        return upcoming_games(load_schedule(season), self._published(season, stamp))
 
     def availability(self, season: int) -> Availability:
         injuries_stamp = nflverse_stamp("injuries")
@@ -1255,9 +1288,10 @@ def _cfb_season_pbp(season: int, stamp: str) -> pd.DataFrame:
     """The season's finished games with an FBS team in them, mapped to the
     app's layout, with `postseason`."""
     _forget_older_stamp(_cfb_season_pbp, season, stamp)
-    stored = _current_frame(COLLEGE.name, season, stamp, "pbp")
-    if stored is not None:
-        return stored
+    return _season_frame("College football", season, stamp, lambda: _map_cfb_season(season, stamp))
+
+
+def _map_cfb_season(season: int, stamp: str) -> pd.DataFrame:
     raw = load_cfb_season(season, stamp)
     done = raw.groupby("game_id")["status_type_completed"].transform(lambda s: s.eq(True).all())
     raw = raw[done]
@@ -1271,9 +1305,6 @@ def _cfb_season_pbp(season: int, stamp: str) -> pd.DataFrame:
 @st.cache_data(max_entries=2)
 def _cfb_season_teams(season: int, stamp: str) -> pd.Series:
     """FBS teams that have played a published game, abbreviation → conference."""
-    manifest = _current_manifest(COLLEGE.name, season, stamp)
-    if manifest and isinstance(manifest.get("teams"), dict):
-        return pd.Series(manifest["teams"], dtype=object).sort_index()
     games, _ = list_cfb_games(season, stamp, "")
     sched = load_cfb_schedule(season)
     if games.empty:
@@ -1438,7 +1469,7 @@ class CollegeLeague(League):
         except Exception as e:
             raise GameLoadError(f"No college play-by-play for the {season} season yet ({e}).") from e
 
-    def season_teams(self, season: int, stamp: str) -> pd.Series:
+    def _season_teams(self, season: int, stamp: str) -> pd.Series:
         return _cfb_season_teams(season, stamp)
 
     def upcoming(self, season: int, stamp: str) -> pd.DataFrame:
@@ -1696,7 +1727,8 @@ def _prune_disk_cache() -> None:
     (files from an older version of the code are never read again, so they
     go first)."""
     stats = []
-    for p in SEASON_CACHE_DIR.glob("*.pkl"):
+    for p in [*SEASON_CACHE_DIR.glob("*.pkl"), *SEASON_CACHE_DIR.glob("store/*"),
+              *SEASON_CACHE_DIR.glob("pbp/*.parquet")]:
         try:
             stats.append((p.stat().st_mtime, p.stat().st_size, p))
         except OSError:
@@ -1709,117 +1741,334 @@ def _prune_disk_cache() -> None:
         total -= size
 
 
-# ---------- Season store (precomputed finished seasons) ----------
-# A fresh deploy has an empty disk, so finished seasons' common selections are
-# also published precomputed (season_store.py; tools/build_season_store.py and
-# .github/workflows/season_store.yml build them) as release assets of this
-# public repo. A file built by other code than the app's is ignored.
-SEASON_STORE_URL = os.environ.get(
-    "SEASON_STORE_URL",
-    "https://github.com/bullaspc/nfl_replays_pbp/releases/download/season-store")
+# ---------- Season store ----------
+# The pages' season numbers, precomputed (season_store.py) and published as
+# release assets of this public repo: the finished seasons' in one release,
+# the seasons under way in another (.github/workflows/season_store.yml and
+# current_season_store.yml). A file built by other code than the app's is
+# ignored. Files are kept on disk once read.
+_RELEASES = "https://github.com/bullaspc/nfl_replays_pbp/releases/download"
+SEASON_STORE_URL = os.environ.get("SEASON_STORE_URL", f"{_RELEASES}/season-store-v2")
+CURRENT_STORE_URL = os.environ.get("CURRENT_STORE_URL", f"{_RELEASES}/season-store-current")
 # The leagues and first seasons the workflow publishes.
 SEASON_STORE_FIRST = {"NFL": 2016, "College football": 2016}
+CURRENT_STORE_LEAGUES = {"NFL", "College football"}
+# The store is rebuilt after the league's data is, and GitHub runs its
+# schedule late (about every 7 hours, a day at worst). Until then the pages
+# read the last whole build rather than computing the season themselves, up
+# to this much older than the data.
+CURRENT_STORE_MAX_LAG_HOURS = 36
+FINAL = "final"  # the data stamp of a finished season, which won't change
 
 
-def _store_get(name: str) -> bytes | None:
+def _store_get(name: str, base: str | None = None) -> bytes | None:
     try:
-        r = requests.get(f"{SEASON_STORE_URL}/{name}", timeout=20)
+        r = requests.get(f"{base or SEASON_STORE_URL}/{name}", timeout=20)
         return r.content if r.status_code == 200 else None
     except requests.RequestException:
         return None
 
 
-@st.cache_data(ttl=3600, max_entries=40, show_spinner=False)
-def _store_manifest(league_name: str, season: int) -> dict | None:
-    """The season's store manifest (reg_weeks, code), if it was built by
-    this code; checked again hourly, so files the workflow publishes after
-    a deploy are picked up."""
-    if season < SEASON_STORE_FIRST.get(league_name, 10_000):
-        return None
-    data = _store_get(season_store.asset_name(league_name, season, "manifest"))
+def _read_manifest(league_name: str, season: int, base: str) -> dict | None:
+    """A season's manifest at `base`, if it was built by this code."""
+    data = _store_get(season_store.asset_name(league_name, season, "manifest"), base)
     try:
-        manifest = json.loads(data) if data else None
+        m = json.loads(data) if data else None
     except ValueError:
         return None
-    return manifest if manifest and manifest.get("code") == _CODE_VERSION else None
+    return m if m and m.get("code") == _CODE_VERSION and m.get("format") == season_store.FORMAT else None
 
 
-def _stored_tables(league_name: str, season: int, weeks: tuple[int, int], part: str,
-                   play_filter: core.PlayFilter, venue: str | None, adjusted: bool) -> dict | None:
-    """The selection's tables from the season store, or None if it doesn't
-    keep this selection (or can't be reached)."""
-    manifest = _store_manifest(league_name, season)
-    name = manifest and season_store.lookup(manifest, weeks, part, play_filter, venue, adjusted)
-    if not name:
+@st.cache_data(ttl=3600, max_entries=40, show_spinner=False)
+def _store_manifest(league_name: str, season: int) -> dict | None:
+    """A finished season's manifest, checked again hourly, so files the
+    workflow publishes after a deploy are picked up."""
+    if season < SEASON_STORE_FIRST.get(league_name, 10_000):
         return None
-    data = _store_get(season_store.asset_name(league_name, season, name))
-    try:
-        return season_store.unpack_tables(data, _CODE_VERSION) if data else None
-    except Exception:
-        return None
-
-
-# ---------- Current season store ----------
-# The current season of these leagues is published too (season_store.py's
-# "current_*" files, .github/workflows/current_season_store.yml), each file
-# tagged with the data stamp it was built from: a college season's tables
-# take ~40 s a selection and its play-by-play ~12 s to compute.
-CURRENT_STORE_LEAGUES = {"College football"}
+    return _read_manifest(league_name, season, SEASON_STORE_URL)
 
 
 @st.cache_data(ttl=300, max_entries=8, show_spinner=False)
-def _current_manifest(league_name: str, season: int, stamp: str) -> dict | None:
-    """The current season's store manifest if it was built by this code from
-    the data `stamp` (else None, checked again every 5 minutes, so files
-    published after the data changed are picked up)."""
-    if league_name not in CURRENT_STORE_LEAGUES or not stamp or stamp.startswith("unknown"):
+def _current_manifest(league_name: str, season: int) -> dict | None:
+    """The newest build of the season under way, checked again every 5 minutes."""
+    if league_name not in CURRENT_STORE_LEAGUES:
         return None
-    data = _store_get(season_store.asset_name(league_name, season, season_store.current("manifest")))
+    return _read_manifest(league_name, season, CURRENT_STORE_URL)
+
+
+# Each season's builds seen, by data stamp: a page that started on one finishes
+# on it when a newer one comes out meanwhile (its files stay published until
+# the build after that). The last two.
+_MANIFESTS: dict[tuple[str, int], dict[str, dict]] = {}
+
+
+def _newest_build(league_name: str, season: int) -> dict | None:
+    """The newest build's manifest, kept in `_MANIFESTS`: the last one seen
+    while it can't be read (GitHub replaces a file by deleting it first)."""
+    if league_name not in CURRENT_STORE_LEAGUES:
+        return None
+    seen = _MANIFESTS.setdefault((league_name, season), {})
+    m = _current_manifest(league_name, season)
+    if m and seen.get(m["stamp"]) != m:
+        seen.pop(m["stamp"], None)
+        seen[m["stamp"]] = m
+        for old in list(seen)[:-2]:
+            seen.pop(old, None)
+    return m or next(reversed(seen.values()), None)
+
+
+def _manifest_for(league_name: str, season: int, key: str) -> dict | None:
+    """The manifest of the build holding the data `key` (`data_stamp()`), or None."""
+    if key == FINAL:
+        return _store_manifest(league_name, season)
+    _newest_build(league_name, season)
+    return _MANIFESTS.get((league_name, season), {}).get(key)
+
+
+def _stamp_time(stamp: str) -> datetime | None:
+    """A release's stamp ("2027-01-02 04:27:41 EST") as a time, without its zone."""
     try:
-        manifest = json.loads(data) if data else None
+        return datetime.fromisoformat(stamp[:19])
     except ValueError:
         return None
-    if manifest and manifest.get("code") == _CODE_VERSION and manifest.get("stamp") == stamp:
-        return manifest
+
+
+def data_stamp(league: "League", season: int, stamp: str) -> str:
+    """Which data the season numbers come from, given the league's stamp now:
+    `FINAL` for a finished season, the season store's stamp while its last
+    build is recent enough, else `stamp`. The NFL's season computes in
+    seconds, so there a build that lacks a finished game isn't used."""
+    if league.season_final(season):
+        return FINAL
+    m = _newest_build(league.name, season)
+    if not m or m["stamp"] == stamp or _manifest_for(league.name, season, stamp):
+        return stamp
+    now, built = _stamp_time(stamp), _stamp_time(m["stamp"])  # an unknown stamp: the store's
+    if now and built and (now - built).total_seconds() > CURRENT_STORE_MAX_LAG_HOURS * 3600:
+        return stamp
+    if now and league.name == "NFL":
+        sched = load_schedule(season)
+        if not sched.empty and not set(sched.loc[sched["result"].notna(), "game_id"]) <= set(m["games"]["game_id"]):
+            return stamp
+    return m["stamp"]
+
+
+def data_note(league: "League", season: int, stamp: str) -> str:
+    """"Data as of …" for the pages: the data their numbers come from."""
+    key = data_stamp(league, season, stamp)
+    if key in (FINAL, stamp):
+        return f"Data as of {stamp}"
+    now, built = _stamp_time(stamp), _stamp_time(key)
+    newer = now and built and now > built
+    return f"Data as of {key}" + (f" (the {stamp} update is being prepared)" if newer else "")
+
+
+def _write_file(path: Path, data: bytes) -> bool:
+    """`data` at `path`, whole or not at all; False if it can't be written."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        return False
+
+
+def _drop_older(path: Path, pattern: str, keep: int = 1) -> None:
+    """Deletes the files of `path`'s folder matching `pattern` but the `keep`
+    newest: a season's earlier builds (Cloud Run's disk is its memory)."""
+    try:
+        for p in sorted(path.parent.glob(pattern), key=lambda p: p.stat().st_mtime, reverse=True)[keep:]:
+            if p != path:
+                p.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _store_bytes(league_name: str, season: int, key: str, what: str) -> bytes | None:
+    """A file of the season store's build of `key`, from the disk, else
+    downloaded; None without one."""
+    m = _manifest_for(league_name, season, key)
+    if not m:
+        return None
+    build = m.get("build", "")
+    name = season_store.asset_name(league_name, season, what, build)
+    path = SEASON_CACHE_DIR / "store" / f"{_CODE_VERSION}_{name}"
+    try:
+        data = path.read_bytes()
+        os.utime(path)
+        return data
+    except OSError:
+        pass
+    data = _store_get(name, CURRENT_STORE_URL if build else SEASON_STORE_URL)
+    if not data or not season_store.valid(data, _CODE_VERSION, m.get("stamp")):
+        return None
+    if _write_file(path, data):
+        if build:
+            builds = {x.get("build") for x in _MANIFESTS.get((league_name, season), {}).values()}
+            for p in path.parent.glob(f"*_{league_name.replace(' ', '_')}_{season}_*"):
+                if not any(f"_{season}_{b}_" in p.name for b in builds):
+                    p.unlink(missing_ok=True)
+        _prune_disk_cache()
+    return data
+
+
+def _stored_selection(league_name: str, season: int, key: str, weeks: tuple[int, int], part: str) -> bytes | None:
+    """The stored bundle of a selection's games, or None."""
+    if not _manifest_for(league_name, season, key):
+        return None
+    index = SeasonIndex(*_season_index(league_name, season, key))
+    name = season_store.lookup(index.reg_weeks, index.has_post, weeks, part)
+    return _store_bytes(league_name, season, key, name) if name else None
+
+
+def _stored_tables(league_name: str, season: int, key: str, weeks: tuple[int, int], part: str,
+                   play_filter: core.PlayFilter, venue: str | None, adjusted: bool) -> dict | None:
+    """The selection's tables from the season store, or None if it doesn't
+    keep this selection (or can't be reached)."""
+    variant = season_store.variant(play_filter, venue, adjusted)
+    data = variant and _stored_selection(league_name, season, key, weeks, part)
+    try:
+        packed = season_store.member(data, variant) if data else None
+        return season_store.unpack_tables(packed, _CODE_VERSION) if packed else None
+    except Exception:
+        return None
+
+
+def _stored_extras(league_name: str, season: int, key: str, weeks: tuple[int, int], part: str,
+                   play_filter: core.PlayFilter, what: str):
+    """One of `season_extras()` over the selection from the season store, or None."""
+    name = season_store.filter_name(play_filter)
+    data = name and _stored_selection(league_name, season, key, weeks, part)
+    try:
+        packed = season_store.member(data, f"extras_{name}") if data else None
+        return season_store.unpack_tree(packed, _CODE_VERSION).get(what) if packed else None
+    except Exception:
+        return None
+
+
+def _stored_by_game(league_name: str, season: int, key: str, what: str) -> pd.DataFrame | None:
+    """One of `season_by_game()`'s tables from the season store, or None."""
+    data = _store_bytes(league_name, season, key, "season")
+    try:
+        packed = season_store.member(data, what) if data else None
+        return season_store.unpack_tree(packed, _CODE_VERSION)["df"] if packed else None
+    except Exception:
+        return None
+
+
+# ---------- A season's play-by-play ----------
+# Kept on disk as parquet (the season store's, or built here the first time),
+# so a page can read two teams' games in a tenth of a second.
+def _pbp_path(league_name: str, season: int, key: str) -> Path:
+    digest = hashlib.sha256(f"{_CODE_VERSION}|{key}".encode()).hexdigest()[:16]
+    return SEASON_CACHE_DIR / "pbp" / f"{league_name.replace(' ', '_')}_{season}_{digest}.parquet"
+
+
+def _pbp_shared(path: Path, key: str) -> str:
+    """The file's name in the bucket."""
+    return f"{bucket.CODE if key == FINAL else bucket.RECENT}/seasons/{path.name}"
+
+
+def _pbp_file(league_name: str, season: int, key: str) -> Path | None:
+    """The season's play-by-play on disk, copied from the season store or
+    the bucket if need be; None if it has to be built."""
+    path = _pbp_path(league_name, season, key)
+    if path.exists():
+        return path
+    m = _manifest_for(league_name, season, key)
+    if m:
+        build = m.get("build", "")
+        data = _store_get(season_store.asset_name(league_name, season, "pbp", build),
+                          CURRENT_STORE_URL if build else SEASON_STORE_URL)
+        frame = season_store.frame_bytes(data, _CODE_VERSION, m.get("stamp")) if data else None
+        if frame and _write_file(path, frame):
+            _drop_older(path, f"{league_name.replace(' ', '_')}_{season}_*.parquet")
+            return path
+    if not key.startswith("unknown") and bucket.get(_pbp_shared(path, key), path):
+        return path
     return None
 
 
-def _current_frame(league_name: str, season: int, stamp: str, what: str) -> pd.DataFrame | None:
-    """A DataFrame from the current season's store ("pbp"), or None."""
-    if not _current_manifest(league_name, season, stamp):
-        return None
-    data = _store_get(season_store.asset_name(league_name, season, season_store.current(what)))
-    try:
-        return season_store.unpack_frame(data, _CODE_VERSION, stamp) if data else None
-    except Exception:
-        return None
+def _season_frame(league_name: str, season: int, key: str, build, keep=lambda: True) -> pd.DataFrame:
+    """The season's play-by-play of the data `key`: from its file, else
+    `build()`, kept as that file (unless `keep()` says no)."""
+    if key != FINAL and LEAGUES[league_name].season_final(season):
+        return build()  # what `_final_season_pbp` keeps
+    path = _pbp_file(league_name, season, key)
+    if path is not None:
+        try:
+            return pd.read_parquet(path)
+        except Exception:  # truncated
+            path.unlink(missing_ok=True)
+    df = build()
+    # A store's stamp whose file couldn't be read: this is the newer data.
+    if key != FINAL and (key.startswith("unknown") or key != LEAGUES[league_name].stamp()):
+        return df
+    path = _pbp_path(league_name, season, key)
+    if keep() and _write_file(path, season_store.frame_file(df)):
+        _drop_older(path, f"{league_name.replace(' ', '_')}_{season}_*.parquet")
+        bucket.put(path, _pbp_shared(path, key))
+        _prune_disk_cache()
+    return df
 
 
-def _current_tables(league_name: str, season: int, stamp: str, weeks: tuple[int, int],
-                    part: str, play_filter: core.PlayFilter, venue: str | None,
-                    adjusted: bool) -> dict | None:
-    """The selection's tables from the current season's store, or None."""
-    manifest = _current_manifest(league_name, season, stamp)
-    name = manifest and season_store.lookup(manifest, weeks, part, play_filter, venue, adjusted)
-    if not name:
-        return None
-    data = _store_get(season_store.asset_name(league_name, season, season_store.current(name)))
-    try:
-        return season_store.unpack_tables(data, _CODE_VERSION, stamp) if data else None
-    except Exception:
-        return None
-
-
-# A season's play-by-play (a college one is ~250 MB in memory) is shared,
+# A season's play-by-play (a college one is ~400 MB in memory) is shared,
 # not copied: st.cache_data unpickles a fresh copy on every call, and a
 # Season stats run makes several, which crashed Community Cloud. Callers
 # must not modify it (`season_plays` slices into a new frame).
 @st.cache_resource(max_entries=4, show_spinner=False)
 def _final_season_pbp(league_name: str, season: int) -> pd.DataFrame:
-    """A finished season's `League.season_pbp`, from the disk cache."""
+    """A finished season's `League.season_pbp`."""
     league = LEAGUES[league_name]
-    return disk_cached("pbp", (league_name, season),
-                       lambda: league._season_pbp(season, league.stamp()))
+    return _season_frame(league_name, season, FINAL, lambda: league._season_pbp(season, league.stamp()))
+
+
+@st.cache_data(max_entries=8, show_spinner=False)
+def _team_plays(league_name: str, season: int, key: str, teams: tuple[str, ...]) -> pd.DataFrame:
+    """The whole games `teams` played, as in `season_pbp`, read from its
+    file without loading the season (4–6 MB a team)."""
+    path = _pbp_file(league_name, season, key)
+    if path is not None:
+        try:
+            return pd.read_parquet(path, filters=[[("home_team", "in", list(teams))],
+                                                  [("away_team", "in", list(teams))]])
+        except Exception:
+            pass
+    pbp = LEAGUES[league_name].season_pbp(season, key)
+    return pbp[pbp["home_team"].isin(teams) | pbp["away_team"].isin(teams)]
+
+
+@dataclass(frozen=True)
+class SeasonIndex:
+    """A season's finished games (`season_store.GAME_COLS`) and ranked teams
+    (`League.season_teams`), without its play-by-play."""
+    games: pd.DataFrame
+    teams: pd.Series
+
+    @property
+    def reg_weeks(self) -> list[int]:
+        return sorted(int(w) for w in self.games.loc[~self.games["postseason"], "week"].dropna().unique())
+
+    @property
+    def has_post(self) -> bool:
+        return bool(self.games["postseason"].any())
+
+
+@st.cache_data(max_entries=12, show_spinner=False)
+def _season_index(league_name: str, season: int, key: str) -> tuple[pd.DataFrame, pd.Series]:
+    m = _manifest_for(league_name, season, key)
+    if m:
+        return pd.DataFrame(m["games"]), pd.Series(m["teams"], dtype=object)
+    league = LEAGUES[league_name]
+    pbp = league.season_pbp(season, key)
+    return season_store.season_games(pbp), league._season_teams(season, league.stamp() if key == FINAL else key)
+
+
+def season_index(league: League, season: int, stamp: str) -> SeasonIndex:
+    """The season's games and teams. Raises GameLoadError like `season_pbp`."""
+    return SeasonIndex(*_season_index(league.name, season, data_stamp(league, season, stamp)))
 
 
 # ---------- Season stats ----------
@@ -1828,23 +2077,38 @@ SEASON_PARTS = {"Regular season": (True, False), "Postseason": (False, True),
                 "Both": (True, True)}
 
 
+def _in_selection(df: pd.DataFrame, weeks: tuple[int, int], part: str) -> pd.Series:
+    """Which rows (`week`, `postseason`) are in the selection's games."""
+    reg, post = SEASON_PARTS[part]
+    keep = df["postseason"] & post
+    if reg:
+        keep |= ~df["postseason"] & df["week"].between(*weeks)
+    return keep
+
+
 def season_plays(league: League, season: int, stamp: str, weeks: tuple[int, int], part: str,
-                 play_filter: core.PlayFilter = core.NO_FILTER) -> pd.DataFrame:
+                 play_filter: core.PlayFilter = core.NO_FILTER,
+                 teams: tuple[str, ...] | None = None) -> pd.DataFrame:
     """The season's plays in regular-season `weeks` (inclusive) and/or the
     postseason, as `SEASON_PARTS[part]` says, in the situations
-    `play_filter` names (`core.filter_plays_by`)."""
-    pbp = league.season_pbp(season, stamp)
-    reg, post = SEASON_PARTS[part]
-    keep = pbp["postseason"] & post
-    if reg:
-        keep |= ~pbp["postseason"] & pbp["week"].between(*weeks)
-    pbp = pbp[keep]
+    `play_filter` names (`core.filter_plays_by`). With `teams`, only the
+    games they played, which is all a page about one or two teams should
+    ask for: the whole season takes up to 400 MB."""
+    pbp = (league.season_pbp(season, stamp) if teams is None else
+           _team_plays(league.name, season, data_stamp(league, season, stamp), tuple(sorted(teams))))
+    pbp = pbp[_in_selection(pbp, weeks, part)]
     if play_filter == core.NO_FILTER:
         return pbp
     # The score before each play, and the points on it (the middle eight),
     # need whole games, so they're taken first.
     return core.filter_plays_by(pd.concat([pbp.assign(_margin=core.pre_play_margin(pbp)),
                                            core.play_points(pbp)], axis=1), play_filter)
+
+
+def selection_games(league: League, season: int, stamp: str, weeks: tuple[int, int], part: str) -> pd.DataFrame:
+    """The selection's games (`season_store.GAME_COLS`)."""
+    games = season_index(league, season, stamp).games
+    return games[_in_selection(games, weeks, part)]
 
 
 # How the Season stats page's numbers are taken: as played, or adjusted for
@@ -1856,21 +2120,39 @@ def _scrimmage(pbp: pd.DataFrame) -> int:
     return int(((pbp["pass_attempt"] == 1) | (pbp["rush_attempt"] == 1)).sum())
 
 
+def _chart_version(league: League, season: int, key: str) -> str:
+    """What FTN's charting in the numbers depends on: the store's build, or
+    its release's stamp; "" where it can't change."""
+    if key == FINAL or not isinstance(league, NFLLeague) or season < CHART_FIRST_SEASON:
+        return ""
+    m = _manifest_for(league.name, season, key)
+    return m["build"] if m else nflverse_stamp("ftn_charting")
+
+
 @st.cache_data(max_entries=6, show_spinner=False)
-def _season_tables(league_name: str, season: int, stamp: str, weeks: tuple[int, int],
+def _season_tables(league_name: str, season: int, key: str, weeks: tuple[int, int],
                    part: str, play_filter: core.PlayFilter, venue: str | None,
-                   adjusted: bool, chart_stamp: str = "") -> dict:
-    stored = _current_tables(league_name, season, stamp, weeks, part, play_filter, venue, adjusted)
+                   adjusted: bool, charted: str = "") -> dict:
+    """`season_tables()` of the data `key`: the season store's, else computed
+    (about 10 s for the NFL, up to a minute for college) and kept on disk."""
+    stored = _stored_tables(league_name, season, key, weeks, part, play_filter, venue, adjusted)
     if stored is not None:
         return stored
-    build = lambda: _build_season_tables(league_name, season, stamp, weeks, part,  # noqa: E731
+    build = lambda: _build_season_tables(league_name, season, key, weeks, part,  # noqa: E731
                                          play_filter, venue, adjusted)
-    if not bucket.name() or any(not s or s.startswith("unknown") for s in (stamp, chart_stamp or "none")):
+
+    def keep(t: dict) -> bool:
+        # Not when a store build's play-by-play couldn't be read and today's stood in for it.
+        return (_whole_tables(t, league_name, season)
+                and (key in (FINAL, LEAGUES[league_name].stamp()) or _pbp_path(league_name, season, key).exists()))
+
+    selection = (league_name, season, weeks, part, tuple(play_filter), venue, adjusted)
+    if key == FINAL:
+        return disk_cached("tables", selection, build, keep=keep)
+    if not bucket.name() or any(s.startswith("unknown") for s in (key, charted)):
         return build()
-    # About 12 s to compute: with a bucket, once per rebuild of the data for every instance.
-    return disk_cached("tables", (league_name, season, tuple(int(w) for w in weeks), part, tuple(play_filter),
-                                  venue, adjusted, stamp, chart_stamp), build, bucket.RECENT,
-                       lambda t: _whole_tables(t, league_name, season))
+    # With a bucket, once per rebuild of the data for every instance.
+    return disk_cached("tables", (*selection, key, charted), build, bucket.RECENT, keep)
 
 
 def _whole_tables(tables: dict, league_name: str, season: int) -> bool:
@@ -1880,30 +2162,16 @@ def _whole_tables(tables: dict, league_name: str, season: int) -> bool:
     return charted and not tables["offense"].empty
 
 
-@st.cache_data(max_entries=6, show_spinner=False)
-def _final_season_tables(league_name: str, season: int, weeks: tuple[int, int], part: str,
-                         play_filter: core.PlayFilter, venue: str | None,
-                         adjusted: bool) -> dict:
-    """`_season_tables` for a finished season, from the disk cache, else the
-    season store, else computed (and saved to disk); no stamps, since the
-    data won't change."""
-    league = LEAGUES[league_name]
-
-    def build() -> dict:
-        stored = _stored_tables(league_name, season, weeks, part, play_filter, venue, adjusted)
-        if stored is not None:
-            return stored
-        return _build_season_tables(league_name, season, league.stamp(), weeks, part,
-                                    play_filter, venue, adjusted)
-
-    return disk_cached(
-        "tables", (league_name, season, weeks, part, tuple(play_filter), venue, adjusted), build,
-        keep=lambda t: _whole_tables(t, league_name, season))
-
-
 def _build_season_tables(league_name: str, season: int, stamp: str, weeks: tuple[int, int],
                          part: str, play_filter: core.PlayFilter, venue: str | None,
                          adjusted: bool) -> dict:
+    return _build_tables(league_name, season, stamp, weeks, part, play_filter, venue, (adjusted,))[adjusted]
+
+
+def _build_tables(league_name: str, season: int, stamp: str, weeks: tuple[int, int], part: str,
+                  play_filter: core.PlayFilter, venue: str | None, adjusts: tuple[bool, ...]) -> dict[bool, dict]:
+    """The selection's tables as played (False) and / or opponent-adjusted
+    (True): most of the work is the same for both."""
     league = LEAGUES[league_name]
     # FTN's charting adds core.CHART_ROWS to the team tables (chart_stamp keys the cache).
     pbp = core.with_charting(season_plays(league, season, stamp, weeks, part, play_filter),
@@ -1928,31 +2196,7 @@ def _build_season_tables(league_name: str, season: int, stamp: str, weeks: tuple
     team_plays = core.venue_plays(pbp, venue)
     players = {kind: core.season_players(team_plays, kind, missing, teams=ranked or None)
                for kind in core.PLAYER_NAME_COL}
-    if adjusted:
-        games = core.season_games(pbp)
-        offense, defense, off_strength, def_strength = core.opponent_adjust(offense, defense, games)
-        situational, sit_defense, sit_off, sit_def = core.opponent_adjust(
-            situational, sit_defense, games, set())
-        if venue:
-            v_games = core.venue_games(games, venue)
-            v_offense = core.apply_strength(v_offense, def_strength, v_games)
-            v_defense = core.apply_strength(v_defense, off_strength, v_games)
-            v_situational = core.apply_strength(v_situational, sit_def, v_games)
-            v_sit_defense = core.apply_strength(v_sit_defense, sit_off, v_games)
-        players = {kind: core.adjust_players(df, team_plays, kind, def_strength)
-                   for kind, df in players.items()}
-    if venue:
-        offense, defense = v_offense, v_defense
-        situational, sit_defense = v_situational, v_sit_defense
-    if adjusted:  # additive, so a few plays can land past a stat's range
-        offense, defense = core.possible_values(offense), core.possible_values(defense)
-        situational, sit_defense = core.possible_values(situational), core.possible_values(sit_defense)
-        players = {kind: core.possible_values(df) for kind, df in players.items()}
-    situational = _rows(situational)
-    return {
-        "offense": _rows(offense),
-        "defense": _rows(defense),
-        **players,
+    as_played = {
         "defenders": core.season_defenders(core.venue_plays(pbp, venue, "defteam"), missing,
                                            teams=ranked or None),
         # Kickers and punters, as played (no opponent adjustment).
@@ -1960,13 +2204,44 @@ def _build_season_tables(league_name: str, season: int, stamp: str, weeks: tuple
         "punting": core.season_punters(team_plays, teams=ranked or None),
         # Who gets the ball, as played.
         "usage": core.season_usage(team_plays, teams=ranked or None),
-        "situational_team": situational,
-        "situational_defense": _rows(sit_defense),
-        "situational": core.situational_distributions_from(situational),
-        "missing": missing,
-        "play_share": _scrimmage(pbp) / every if every else 1.0,
-        "charted": core.charted_games(pbp),
     }
+
+    def _tables(offense, defense, situational, sit_defense, players) -> dict:
+        situational = _rows(situational)
+        return {
+            "offense": _rows(offense),
+            "defense": _rows(defense),
+            **players,
+            **as_played,
+            "situational_team": situational,
+            "situational_defense": _rows(sit_defense),
+            "situational": core.situational_distributions_from(situational),
+            "missing": missing,
+            "play_share": _scrimmage(pbp) / every if every else 1.0,
+            "charted": core.charted_games(pbp),
+        }
+
+    out = {}
+    if False in adjusts:
+        out[False] = (_tables(v_offense, v_defense, v_situational, v_sit_defense, players) if venue else
+                      _tables(offense, defense, situational, sit_defense, players))
+    if True in adjusts:
+        games = core.season_games(pbp)
+        offense, defense, off_strength, def_strength = core.opponent_adjust(offense, defense, games)
+        situational, sit_defense, sit_off, sit_def = core.opponent_adjust(
+            situational, sit_defense, games, set())
+        if venue:
+            v_games = core.venue_games(games, venue)
+            offense = core.apply_strength(v_offense, def_strength, v_games)
+            defense = core.apply_strength(v_defense, off_strength, v_games)
+            situational = core.apply_strength(v_situational, sit_def, v_games)
+            sit_defense = core.apply_strength(v_sit_defense, sit_off, v_games)
+        players = {kind: core.adjust_players(df, team_plays, kind, def_strength)
+                   for kind, df in players.items()}
+        # Additive, so a few plays can land past a stat's range.
+        out[True] = _tables(*(core.possible_values(t) for t in (offense, defense, situational, sit_defense)),
+                            {kind: core.possible_values(df) for kind, df in players.items()})
+    return out
 
 
 def season_tables(league: League, season: int, stamp: str, weeks: tuple[int, int], part: str,
@@ -1988,13 +2263,9 @@ def season_tables(league: League, season: int, stamp: str, weeks: tuple[int, int
     and defenders aren't. Where the league has FTN's charting
     (`League.charting`), the team tables add `core.CHART_ROWS`, and
     "charted" is (games charted, games) in the selection."""
-    if league.season_final(season):  # kept on disk: loads in well under a second
-        return _final_season_tables(league.name, season, tuple(int(w) for w in weeks), part,
-                                    play_filter, core.VENUES[venue], SEASON_ADJUST[adjust])
-    chart_stamp = (nflverse_stamp("ftn_charting")
-                   if isinstance(league, NFLLeague) and season >= CHART_FIRST_SEASON else "")
-    return _season_tables(league.name, season, stamp, tuple(weeks), part, play_filter,
-                          core.VENUES[venue], SEASON_ADJUST[adjust], chart_stamp)
+    key = data_stamp(league, season, stamp)
+    return _season_tables(league.name, season, key, tuple(int(w) for w in weeks), part, play_filter,
+                          core.VENUES[venue], SEASON_ADJUST[adjust], _chart_version(league, season, key))
 
 
 @st.cache_data(max_entries=6, show_spinner=False)
@@ -2004,10 +2275,10 @@ def _season_nextgen(league_name: str, season: int, stamp: str, ngs_stamp: str,
     ngs = league.nextgen(season)
     if not ngs:
         return {}
-    pbp_all = league.season_pbp(season, stamp)
-    pbp = season_plays(league, season, stamp, weeks, part)  # whole games: no situation filter
-    reg_weeks = pbp_all.loc[~pbp_all["postseason"], "week"].dropna()
-    post_weeks = pbp_all.loc[pbp_all["postseason"], "week"].dropna().unique()
+    every = season_index(league, season, stamp).games
+    games = selection_games(league, season, stamp, weeks, part)  # whole games: no situation filter
+    reg_weeks = every.loc[~every["postseason"], "week"].dropna()
+    post_weeks = every.loc[every["postseason"], "week"].dropna().unique()
     out = {}
     for kind, df in ngs.items():
         # Week 0 is NGS's own regular season: used when that's the selection
@@ -2016,7 +2287,7 @@ def _season_nextgen(league_name: str, season: int, stamp: str, ngs_stamp: str,
         whole = (SEASON_PARTS[part] == (True, False) and venue is None and len(reg_weeks)
                  and tuple(weeks) == (int(reg_weeks.min()), int(reg_weeks.max()))
                  and len(ngs_reg) and int(max(ngs_reg)) == int(reg_weeks.max()))
-        out[kind] = core.ngs_season(df, kind, core.team_games(pbp, venue), post_weeks, bool(whole))
+        out[kind] = core.ngs_season(df, kind, core.team_games(games, venue), post_weeks, bool(whole))
         out[kind].attrs["whole_season"] = bool(whole)  # for the page's caption
     return out
 
@@ -2029,17 +2300,45 @@ def season_nextgen(league: League, season: int, stamp: str, weeks: tuple[int, in
     table's attrs["whole_season"] says whether it's NGS's own season line.
     Empty where the league has none."""
     ngs_stamp = nflverse_stamp("nextgen_stats") if isinstance(league, NFLLeague) else ""
-    return _season_nextgen(league.name, season, stamp, ngs_stamp, tuple(weeks), part,
+    return _season_nextgen(league.name, season, data_stamp(league, season, stamp), ngs_stamp, tuple(weeks), part,
                            core.VENUES[venue])
 
 
+# ---------- League-wide numbers beside the tables ----------
+# What the pages set a team against, for a whole selection. Each comes from
+# the season store where it has the situation filter (`season_store.FILTERS`),
+# without loading the season's play-by-play.
+def season_by_game(pbp: pd.DataFrame, charting: pd.DataFrame) -> dict[str, pd.DataFrame]:
+    """What splits by game, so any weeks' come from the season's: each
+    team-game's EPA/play ("epa", `core.game_epa`) and charting counts
+    ("chart_posteam" / "chart_defteam", `core.chart_by_game`) over `pbp`."""
+    charted = core.with_charting(pbp, charting)
+    return {"epa": core.game_epa(pbp).to_frame("epa"),
+            **{f"chart_{side}": core.chart_by_game(charted, side) for side in ("posteam", "defteam")}}
+
+
+def _by_game(league: League, season: int, key: str, weeks: tuple[int, int], part: str,
+             play_filter: core.PlayFilter, what: str) -> pd.DataFrame | None:
+    """The selection's rows of one of `season_by_game()`'s stored tables."""
+    name = season_store.filter_name(play_filter)
+    df = _stored_by_game(league.name, season, key, f"{what}_{name}") if name else None
+    if df is None:
+        return None
+    ids = selection_games(league, season, key, weeks, part)["game_id"]
+    return df[df.index.get_level_values("game_id").isin(ids)]
+
+
 @st.cache_data(max_entries=4, show_spinner=False)
-def _season_chart_games(league_name: str, season: int, stamp: str, chart_stamp: str,
+def _season_chart_games(league_name: str, season: int, key: str, charted: str,
                         weeks: tuple[int, int], part: str, play_filter: core.PlayFilter) -> dict:
     league = LEAGUES[league_name]
-    pbp = core.with_charting(season_plays(league, season, stamp, weeks, part, play_filter),
+    sides = ("posteam", "defteam")
+    stored = {side: _by_game(league, season, key, weeks, part, play_filter, f"chart_{side}") for side in sides}
+    if all(df is not None for df in stored.values()):
+        return stored
+    pbp = core.with_charting(season_plays(league, season, key, weeks, part, play_filter),
                              league.charting(season))
-    return {side: core.chart_by_game(pbp, side) for side in ("posteam", "defteam")}
+    return {side: core.chart_by_game(pbp, side) for side in sides}
 
 
 def season_chart_games(league: League, season: int, stamp: str, weeks: tuple[int, int], part: str,
@@ -2048,48 +2347,52 @@ def season_chart_games(league: League, season: int, stamp: str, weeks: tuple[int
     "posteam" for offenses, "defteam" for what each defense faced), for the
     Season stats Team tab's Charting by game: the play text's formation, plus
     FTN's charting where the league has it (`League.charting`)."""
-    chart_stamp = (nflverse_stamp("ftn_charting")
-                   if isinstance(league, NFLLeague) and season >= CHART_FIRST_SEASON else "")
-    return _season_chart_games(league.name, season, stamp, chart_stamp, tuple(weeks), part,
-                               play_filter)
+    key = data_stamp(league, season, stamp)
+    return _season_chart_games(league.name, season, key, _chart_version(league, season, key), tuple(weeks),
+                               part, play_filter)
 
 
-@st.cache_data(max_entries=2, show_spinner=False)
-def _season_player_ids(league_name: str, season: int, stamp: str) -> pd.DataFrame:
-    return core.player_ids(LEAGUES[league_name].season_pbp(season, stamp))
+@st.cache_data(max_entries=4, show_spinner=False)
+def _season_game_epa(league_name: str, season: int, key: str, weeks: tuple[int, int], part: str,
+                     play_filter: core.PlayFilter) -> pd.Series:
+    league = LEAGUES[league_name]
+    stored = _by_game(league, season, key, weeks, part, play_filter, "epa")
+    if stored is not None:
+        return stored["epa"]
+    return core.game_epa(season_plays(league, season, key, weeks, part, play_filter))
+
+
+def season_game_epa(league: League, season: int, stamp: str, weeks: tuple[int, int], part: str,
+                    play_filter: core.PlayFilter = core.NO_FILTER) -> pd.Series:
+    """Every team-game's EPA/play over the selection (`core.game_epa`), what
+    the Schedule's colors rank a game against."""
+    return _season_game_epa(league.name, season, data_stamp(league, season, stamp), tuple(weeks), part, play_filter)
 
 
 @st.cache_data(max_entries=6, show_spinner=False)
-def _final_season_player_ids(league_name: str, season: int) -> pd.DataFrame:
-    def build() -> pd.DataFrame:
-        if _store_manifest(league_name, season):
-            data = _store_get(season_store.asset_name(league_name, season, "ids"))
-            try:
-                ids = season_store.unpack_frame(data, _CODE_VERSION) if data else None
-            except Exception:
-                ids = None
-            if ids is not None:
-                return ids
-        league = LEAGUES[league_name]
-        return core.player_ids(league.season_pbp(season, league.stamp()))
-    return disk_cached("ids", (league_name, season), build)
+def _season_player_ids(league_name: str, season: int, key: str) -> pd.DataFrame:
+    stored = _stored_by_game(league_name, season, key, "ids")
+    if stored is not None:
+        return stored
+    build = lambda: core.player_ids(LEAGUES[league_name].season_pbp(season, key))  # noqa: E731
+    return disk_cached("ids", (league_name, season), build) if key == FINAL else build()
 
 
 def season_player_ids(league: League, season: int, stamp: str) -> pd.DataFrame:
     """(team, name, gsis_id) for the season's passers, rushers and receivers
     (`core.player_ids`), to find a season table's players on an injury
-    report. Empty without ids (college). A finished season's comes from the
-    disk cache or the season store, without its play-by-play."""
-    if league.season_final(season):
-        return _final_season_player_ids(league.name, season)
-    return _season_player_ids(league.name, season, stamp)
+    report. Empty without ids (college)."""
+    return _season_player_ids(league.name, season, data_stamp(league, season, stamp))
 
 
 @st.cache_data(max_entries=6, show_spinner=False)
-def _season_tendencies(league_name: str, season: int, stamp: str, weeks: tuple[int, int],
+def _season_tendencies(league_name: str, season: int, key: str, weeks: tuple[int, int],
                        part: str, play_filter: core.PlayFilter) -> dict:
+    stored = _stored_extras(league_name, season, key, weeks, part, play_filter, "tendencies")
+    if stored is not None:
+        return stored
     league = LEAGUES[league_name]
-    return core.tendency_baselines(season_plays(league, season, stamp, weeks, part, play_filter),
+    return core.tendency_baselines(season_plays(league, season, key, weeks, part, play_filter),
                                    league.run_gaps)
 
 
@@ -2097,17 +2400,58 @@ def season_tendencies(league: League, season: int, stamp: str, weeks: tuple[int,
                       part: str, play_filter: core.PlayFilter = core.NO_FILTER) -> dict:
     """League-wide tendencies over the selection (`core.tendency_baselines`),
     what a team's split is compared against on the Season stats page."""
-    return _season_tendencies(league.name, season, stamp, tuple(weeks), part, play_filter)
+    return _season_tendencies(league.name, season, data_stamp(league, season, stamp), tuple(weeks), part,
+                              play_filter)
 
 
-@st.cache_data(max_entries=4, show_spinner=False)
-def _season_fourth_downs(league_name: str, season: int, stamp: str, weeks: tuple[int, int],
-                         part: str) -> pd.DataFrame:
-    league = LEAGUES[league_name]
-    pbp = season_plays(league, season, stamp, weeks, part)
+def pack_situations(rates: pd.DataFrame, counts: dict) -> dict:
+    """`core.situational_table`'s (rates, counts) as `season_store.pack_tree`
+    takes it; `unpack_situations()` undoes it."""
+    return {"rates": rates, "counts": pd.DataFrame([(sit, who, n["Pass"], n["Rush"])
+                                                    for (sit, who), n in counts.items()],
+                                                   columns=["sit", "who", "Pass", "Rush"])}
+
+
+def unpack_situations(tree: dict) -> tuple[pd.DataFrame, dict]:
+    return tree["rates"], {(r.sit, r.who): {"Pass": int(r.Pass), "Rush": int(r.Rush)}
+                           for r in tree["counts"].itertuples()}
+
+
+@st.cache_data(max_entries=6, show_spinner=False)
+def _season_league_situations(league_name: str, season: int, key: str, weeks: tuple[int, int], part: str,
+                              play_filter: core.PlayFilter, venue: str | None) -> tuple[pd.DataFrame, dict]:
+    stored = None if venue else _stored_extras(league_name, season, key, weeks, part, play_filter, "situations")
+    if stored is not None:
+        return unpack_situations(stored)
+    plays = season_plays(LEAGUES[league_name], season, key, weeks, part, play_filter)
+    return core.situational_table(core.venue_plays(plays, venue), [None], subtotals=True)
+
+
+def season_league_situations(league: League, season: int, stamp: str, weeks: tuple[int, int], part: str,
+                             play_filter: core.PlayFilter = core.NO_FILTER,
+                             venue: str = "All") -> tuple[pd.DataFrame, dict]:
+    """The whole league by situation over the selection: the "League" columns
+    and counts of `core.situational_table`, with the subtotals."""
+    return _season_league_situations(league.name, season, data_stamp(league, season, stamp), tuple(weeks), part,
+                                     play_filter, core.VENUES[venue])
+
+
+def fourth_down_grades(league: League, pbp: pd.DataFrame) -> pd.DataFrame:
+    """Every 4th down of `pbp`'s games graded (`core.fourth_down_calls`);
+    empty where the league has no model."""
     sits = core.fourth_situations(pbp)
     wps = league.fourth_down_wp(sits) if not sits.empty else None
     return pd.DataFrame() if wps is None else core.fourth_down_calls(sits, wps)
+
+
+@st.cache_data(max_entries=4, show_spinner=False)
+def _season_fourth_downs(league_name: str, season: int, key: str, weeks: tuple[int, int],
+                         part: str) -> pd.DataFrame:
+    stored = _stored_by_game(league_name, season, key, "fourth")
+    if stored is not None:
+        return stored[_in_selection(stored, weeks, part)].reset_index(drop=True)
+    league = LEAGUES[league_name]
+    return fourth_down_grades(league, season_plays(league, season, key, weeks, part))
 
 
 def season_fourth_downs(league: League, season: int, stamp: str, weeks: tuple[int, int],
@@ -2115,16 +2459,18 @@ def season_fourth_downs(league: League, season: int, stamp: str, weeks: tuple[in
     """Every 4th down of the selection's games graded by the decision model
     (`core.fourth_down_calls`), whole games (the score before each snap needs
     them); empty where the league has no model."""
-    return _season_fourth_downs(league.name, season, stamp, tuple(weeks), part)
-
+    return _season_fourth_downs(league.name, season, data_stamp(league, season, stamp), tuple(weeks), part)
 
 
 @st.cache_data(max_entries=4, show_spinner=False)
-def _season_play_mix(league_name: str, season: int, stamp: str, weeks: tuple[int, int],
+def _season_play_mix(league_name: str, season: int, key: str, weeks: tuple[int, int],
                      part: str) -> pd.DataFrame:
+    stored = _stored_extras(league_name, season, key, weeks, part, core.NO_FILTER, "mix")
+    if stored is not None:
+        return stored
     league = LEAGUES[league_name]
-    pbp = season_plays(league, season, stamp, weeks, part)
-    teams = sorted(league.season_teams(season, stamp).index)
+    pbp = season_plays(league, season, key, weeks, part)
+    teams = sorted(league.season_teams(season, key).index)
     return core.league_play_mix(pbp, teams, situational_baselines(league, season),
                                 pass_rate_table(league.key))
 
@@ -2133,7 +2479,23 @@ def season_play_mix(league: League, season: int, stamp: str, weeks: tuple[int, i
                     part: str) -> pd.DataFrame:
     """Every ranked team's run/pass mix over the selection's whole games
     (`core.league_play_mix`), fewest EPA lost per 100 calls first."""
-    return _season_play_mix(league.name, season, stamp, tuple(weeks), part)
+    return _season_play_mix(league.name, season, data_stamp(league, season, stamp), tuple(weeks), part)
+
+
+def season_extras(league: League, season: int, stamp: str, weeks: tuple[int, int], part: str,
+                  play_filter: core.PlayFilter) -> dict:
+    """A stored selection's league-wide numbers, computed
+    (tools/build_season_store.py): "tendencies", "situations" and, for whole
+    games, "mix" (left out without its baselines: the page computes it)."""
+    plays = season_plays(league, season, stamp, weeks, part, play_filter)
+    out = {"tendencies": core.tendency_baselines(plays, league.run_gaps),
+           "situations": pack_situations(*core.situational_table(plays, [None], subtotals=True))}
+    baselines = situational_baselines(league, season)
+    if play_filter == core.NO_FILTER and baselines:
+        out["mix"] = core.league_play_mix(plays, sorted(league.season_teams(season, stamp).index), baselines,
+                                          pass_rate_table(league.key))
+    return out
+
 
 # ---------- Pre-game preview ----------
 @dataclass
@@ -2173,10 +2535,7 @@ def pregame(league: League, season: int, stamp: str, game: pd.Series) -> Pregame
     away, home = game["away_team"], game["home_team"]
     names = league.team_names(season, stamp)
     week = int(game["week"])
-    played = league.season_pbp(season, stamp)
-    played = played[~played["postseason"]]
-    weeks = sorted(int(w) for w in played["week"].dropna().unique()
-                   if is_postseason(game) or w < week)
+    weeks = [w for w in season_index(league, season, stamp).reg_weeks if is_postseason(game) or w < week]
     if not weeks:
         return Pregame(None, {}, "No games were played before this one this season.")
     span = (weeks[0], weeks[-1])
@@ -2188,7 +2547,7 @@ def pregame(league: League, season: int, stamp: str, game: pd.Series) -> Pregame
         return Pregame(None, {}, f"{' and '.join(short)} had fewer than {core.SEASON_MIN_PLAYS} "
                                  "plays before this game.")
     rows = core.matchup_stats(off_table, tables["missing"])
-    plays = season_plays(league, season, stamp, span, "Regular season")
+    plays = season_plays(league, season, stamp, span, "Regular season", teams=(away, home))
     sit_off = tables["situational_team"][tables["situational_team"].index.isin(off_table.index)]
     sit_def = tables["situational_defense"][tables["situational_defense"].index.isin(def_table.index)]
     situational = {away: core.situational_matchup(sit_off, sit_def, away, home, plays),

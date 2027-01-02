@@ -172,14 +172,13 @@ def select(page: str) -> Selection:
     draft_board = league.draft_board(season, stamp)
     try:
         with st.spinner(f"Loading the {season} season…"):
-            pbp_all = league.season_pbp(season, stamp)
-            ranked_teams = league.season_teams(season, stamp)
+            index = leagues.season_index(league, season, stamp)
+            ranked_teams = index.teams
     except leagues.GameLoadError as e:
         st.warning(str(e))
         st.stop()
 
-    reg_weeks = sorted(int(w) for w in pbp_all.loc[~pbp_all["postseason"], "week"].dropna().unique())
-    has_post = bool(pbp_all["postseason"].any())
+    reg_weeks, has_post = index.reg_weeks, index.has_post
 
     with st.sidebar:
         # The spoiler line: only the weeks before it, and the postseason only
@@ -194,8 +193,7 @@ def select(page: str) -> Selection:
         title_note.caption(f"{what}, before {line}: nothing from {line} on is counted or shown "
                            "(**Hide results from**).")
         reg_weeks = [w for w in reg_weeks if w < spoiler_week]
-        has_post = has_post and not (spoilers.pbp_weeks(league, pbp_all[pbp_all["postseason"]])
-                                     >= spoiler_week).any()
+        has_post = has_post and not spoilers.postseason_past(league, index.games, spoiler_week)
         if not reg_weeks and not has_post:
             st.info(f"No games before {line}.")
             st.stop()
@@ -256,7 +254,7 @@ def select(page: str) -> Selection:
                 key="_ss_min_team_plays",
                 help="Teams with fewer plays (offense) or plays faced (defense) in the selection "
                      "aren't shown or ranked: their rates would be mostly chance.", **_KEEP))
-        st.caption(f"Data as of {stamp}")
+        st.caption(leagues.data_note(league, season, stamp))
 
     # Abbreviations (TTU, USM, JAX, …) are hard to place: the team tables show
     # names, college schools ("Texas Tech") and NFL nicknames ("Jaguars").

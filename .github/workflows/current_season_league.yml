@@ -1,0 +1,117 @@
+# One league of current_season_store.yml: plan, build in parallel, publish.
+name: Current season store (one league)
+
+on:
+  workflow_call:
+    inputs:
+      league:
+        type: string
+        required: true
+      force:
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  RELEASE: season-store-current
+  LEAGUE: ${{ inputs.league }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      chunks: ${{ steps.plan.outputs.chunks }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - id: plan
+        run: python tools/build_season_store.py current plan out "$LEAGUE" ${{ inputs.force && '--force' || '' }}
+      - name: Make sure the release exists
+        if: steps.plan.outputs.build == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          exists() { gh release view "$RELEASE" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; }
+          # The other league's job may be creating it at the same time.
+          exists || gh release create "$RELEASE" -R "$GITHUB_REPOSITORY" --latest=false \
+              --title "Season store: the seasons under way" \
+              --notes "Precomputed Season stats, read by the app (season_store.py)." || { sleep 5; exists; }
+      - name: Upload the play-by-play
+        if: steps.plan.outputs.build == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/upload_release.sh out/*_pbp.zip
+      - name: Keep the manifest for the build jobs and the last step
+        if: steps.plan.outputs.build == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: manifest-${{ inputs.league }}
+          path: out/*_manifest.json
+          retention-days: 1
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true  # one chunk short means no manifest: no point finishing the rest
+      matrix:
+        chunk: ${{ fromJson(needs.plan.outputs.chunks) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: manifest-${{ inputs.league }}
+          path: manifest
+      - run: python tools/build_season_store.py current build ${{ matrix.chunk }} ${{ strategy.job-total }} manifest/*_manifest.json out "$LEAGUE"
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/upload_release.sh out/*.zip
+
+  publish:
+    # The manifest goes up once every file it names is there. Then the files of
+    # builds older than the one it replaces go (and of builds that failed).
+    needs: [plan, build]
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: manifest-${{ inputs.league }}
+          path: manifest
+      - name: List the files no longer needed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$RELEASE" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > assets.txt
+          python tools/build_season_store.py current stale manifest/*_manifest.json assets.txt "$LEAGUE" > stale.txt
+      - name: Upload the manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/upload_release.sh manifest/*_manifest.json
+      - name: Delete the files no longer needed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          while read -r name; do
+            gh release delete-asset "$RELEASE" "$name" -R "$GITHUB_REPOSITORY" -y || echo "::warning::$name not deleted"
+          done < stale.txt
