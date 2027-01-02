@@ -17,7 +17,7 @@ import sys
 
 # The app's modules, each after the ones it imports.
 ORDER = ["bucket", "replay_core", "season_sim", "cfp_sim", "live_feed", "cfb_feed", "scoreboard", "nflfastr_models", "cfb_models",
-         "season_store", "leagues", "spreads", "spoilers", "records", "game_summary", "ask_data", "rosters", "formation", "referees", "mock_drafts", "views", "season_view", "college_sim_view",
+         "season_store", "leagues", "spreads", "spoilers", "records", "game_summary", "ask_data", "rosters", "formation", "referees", "mock_drafts", "general_manager", "views", "season_view", "college_sim_view",
          "welcome"]
 # (module, mtime, size) already reloaded, so a .pyc that can't be rewritten
 # doesn't reload the module on every run.

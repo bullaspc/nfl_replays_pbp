@@ -65,6 +65,11 @@ PAGES = {
         "The 2027 NFL draft by consensus: each prospect's projected pick, round and "
         "likeliest team from many mock drafts, weighted by the analyst's reputation.",
     ),
+    "/General_manager": (
+        "NFL general manager: contracts, free agents, trades and draft value",
+        "Every NFL team's contracts, free agents, trades and draft picks, and what its cap "
+        "hits buy in snaps and EPA by player and by draft, free agency or trade.",
+    ),
     "/Ask_the_data": (
         "Ask the data: NFL & college football history, answered with stats",
         "Ask any football question in plain words, from Tom Brady's worst game by EPA "
