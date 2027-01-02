@@ -1,0 +1,27 @@
+# Almanac: a printed season guide. Warm paper, serif headings, an indigo
+# accent, square corners.
+[theme]
+font = "'Source Sans 3':https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;600;700&display=swap"
+headingFont = "'Source Serif 4':https://fonts.googleapis.com/css2?family=Source+Serif+4:wght@600;700&display=swap"
+headingFontSizes = ["2.2rem", "1.6rem", "1.3rem", "1.15rem", "1rem", "0.9rem"]
+headingFontWeights = [700, 600, 600, 600, 600, 600]
+baseFontSize = 15
+baseRadius = "none"
+showWidgetBorder = true
+paddingTop = "1.5rem"
+
+[theme.light]
+primaryColor = "#3d3a8c"
+backgroundColor = "#fdfbf7"
+secondaryBackgroundColor = "#f3eee4"
+textColor = "#26221c"
+borderColor = "#ddd5c6"
+dataframeHeaderBackgroundColor = "#f3eee4"
+
+[theme.dark]
+primaryColor = "#a5a1f0"
+backgroundColor = "#191713"
+secondaryBackgroundColor = "#26231d"
+textColor = "#ece6da"
+borderColor = "#3b362c"
+dataframeHeaderBackgroundColor = "#26231d"

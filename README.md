@@ -28,7 +28,7 @@ A spoiler-free Streamlit app for following NFL and college football games on tap
 
 ```bash
 pip install -r requirements.txt
-streamlit run nfl_replay_app.py
+streamlit run app.py
 ```
 
 Then open [http://localhost:8501](http://localhost:8501) in your browser.
@@ -111,17 +111,18 @@ private: the app trusts the files in it.
 
 | File | What it does |
 |---|---|
+| [app.py](app.py) | The entrypoint: the page menu in the top bar |
 | [nfl_replay_app.py](nfl_replay_app.py) | The Streamlit page: sidebar, play cursor, sections |
-| [pages/1_Team_stats.py](pages/1_Team_stats.py) | The Team stats page: every team's season, and one team in depth |
-| [pages/2_Player_stats.py](pages/2_Player_stats.py) | The Player stats page: the season's player leaderboards |
+| [app_pages/1_Team_stats.py](app_pages/1_Team_stats.py) | The Team stats page: every team's season, and one team in depth |
+| [app_pages/2_Player_stats.py](app_pages/2_Player_stats.py) | The Player stats page: the season's player leaderboards |
 | [season_view.py](season_view.py) | What those two pages share: sidebar, selection, comparison with earlier seasons |
-| [pages/3_Matchup.py](pages/3_Matchup.py) | The Matchup page: two teams' season stats against each other for an upcoming game, and an AI preview |
-| [pages/4_Season_simulation.py](pages/4_Season_simulation.py) | The Season simulation page: the rest of an NFL season played out 10,000 times |
-| [pages/5_Referee_crews.py](pages/5_Referee_crews.py) | The Referee crews page: each NFL crew's flags against a baseline, from [referees.py](referees.py) |
-| [pages/8_General_manager.py](pages/8_General_manager.py) | The General manager page: contracts, free agents, draft picks, trades and what the cap hits buy, from [general_manager.py](general_manager.py) |
-| [pages/6_Mock_draft.py](pages/6_Mock_draft.py) | The Mock draft page: the next NFL draft's consensus, from [mock_drafts.py](mock_drafts.py) |
+| [app_pages/3_Matchup.py](app_pages/3_Matchup.py) | The Matchup page: two teams' season stats against each other for an upcoming game, and an AI preview |
+| [app_pages/4_Season_simulation.py](app_pages/4_Season_simulation.py) | The Season simulation page: the rest of an NFL season played out 10,000 times |
+| [app_pages/5_Referee_crews.py](app_pages/5_Referee_crews.py) | The Referee crews page: each NFL crew's flags against a baseline, from [referees.py](referees.py) |
+| [app_pages/8_General_manager.py](app_pages/8_General_manager.py) | The General manager page: contracts, free agents, draft picks, trades and what the cap hits buy, from [general_manager.py](general_manager.py) |
+| [app_pages/6_Mock_draft.py](app_pages/6_Mock_draft.py) | The Mock draft page: the next NFL draft's consensus, from [mock_drafts.py](mock_drafts.py) |
 | [bucket.py](bucket.py) | Optional Cloud Storage bucket behind the disk caches, shared by every instance |
-| [pages/7_Ask_the_data.py](pages/7_Ask_the_data.py) | The Ask the data page: questions answered by the SQL agent in [ask_data.py](ask_data.py) |
+| [app_pages/7_Ask_the_data.py](app_pages/7_Ask_the_data.py) | The Ask the data page: questions answered by the SQL agent in [ask_data.py](ask_data.py) |
 | [season_sim.py](season_sim.py) | The simulation: game margins, Monte Carlo runs, NFL tiebreakers, bracket, draft order (no Streamlit) |
 | [spreads.py](spreads.py) | The NFL game model's inputs (shared with the simulation) and the projected spreads (Matchup page, Team stats' Spreads tab) |
 | [cfp_sim.py](cfp_sim.py), [college_sim_view.py](college_sim_view.py) | College football's simulation: conference title games, the committee model and the CFP bracket; its page view |

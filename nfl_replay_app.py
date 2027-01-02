@@ -8,13 +8,13 @@ You tell the app:
   2. When you started watching (i.e. your personal "kickoff")
 The app reveals plays, score, and stats only up to your current viewing point.
 
-This file is the page: sidebar, play cursor and sections. Where the games
+This file is the replay page (app.py holds the menu): sidebar, play cursor and sections. Where the games
 come from is in leagues.py, the stats in replay_core.py, and table styling,
 figures and the time bar in views.py.
 
 Run with:
     pip install -r requirements.txt
-    streamlit run nfl_replay_app.py
+    streamlit run app.py
 """
 
 import os

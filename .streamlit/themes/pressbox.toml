@@ -1,0 +1,26 @@
+# Press box: the original teal look, tidied. Smaller, heavier headings,
+# lighter table lines and a tinted table header; a slate dark mode.
+[theme]
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap"
+headingFontSizes = ["2rem", "1.5rem", "1.25rem", "1.1rem", "1rem", "0.9rem"]
+headingFontWeights = [700, 700, 600, 600, 600, 600]
+baseFontSize = 14
+baseRadius = "medium"
+showWidgetBorder = true
+paddingTop = "1.5rem"
+
+[theme.light]
+primaryColor = "#0f766e"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f3f6f6"
+textColor = "#17201f"
+borderColor = "#dfe6e5"
+dataframeHeaderBackgroundColor = "#f3f6f6"
+
+[theme.dark]
+primaryColor = "#2dd4bf"
+backgroundColor = "#111716"
+secondaryBackgroundColor = "#1b2423"
+textColor = "#e4eae9"
+borderColor = "#2e3a38"
+dataframeHeaderBackgroundColor = "#1b2423"
