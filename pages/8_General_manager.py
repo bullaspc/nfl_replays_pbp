@@ -262,7 +262,7 @@ def _moves(df: pd.DataFrame, other: str | None, key: str) -> None:
         return
     t = pd.DataFrame({"Player": df["player"], "Pos": df["position"]})
     if other:
-        t["From" if other == "from_team" else "To"] = df[other].map(_name)
+        t["From" if other == "from_team" else "To"] = df[other]  # abbreviations: three tables side by side
     t["Yrs"], t["Per yr"] = df["yrs"], df["apy"]
     if share is not None:
         t["Snap %"] = share.reindex(pd.MultiIndex.from_frame(df[["gsis_id", "team"]])).to_numpy()
