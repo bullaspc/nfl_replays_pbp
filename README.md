@@ -1,4 +1,4 @@
-# NFL Tape-Delay Replay Boxscore
+# NFL Game Boxscore
 
 A spoiler-free Streamlit app for following NFL and college football games on tape delay. You tell the app when you started watching; it reveals only the plays, score, and stats up to your current viewing position — no accidental spoilers.
 
