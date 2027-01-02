@@ -35,7 +35,7 @@ from replay_core import (EDGE_EVEN, LIKELY_OUT, LINEUP_EFFECTS, LINEUP_SHOWN, MA
 from views import (draft_note, MATCHUP_TINTS, logo_img, mobile_css, section_nav, spread_parts_html, spread_text, stat_table, status_badge, style_availability_summary,
                    style_defense_table, style_head_to_head, style_injury_report, style_lineup_change,
                    style_lineup_groups, style_matchup_table, style_player_table,
-                   style_situational_matchup, style_spread_board, style_spread_check, style_spread_grid)
+                   style_situational_matchup)
 
 st.set_page_config(page_title="Matchup", layout="wide", page_icon="🆚")
 mobile_css()  # the section links' sticky row
@@ -77,8 +77,8 @@ draft_board = league.draft_board(season, stamp)
 try:
     with st.spinner(f"Loading the {season} season…"):
         upcoming = league.upcoming(season, stamp)
-        pbp_all = league.season_pbp(season, stamp)
-        ranked_teams = league.season_teams(season, stamp)
+        index = leagues.season_index(league, season, stamp)
+        ranked_teams = index.teams
 except leagues.GameLoadError as e:
     st.title(f"🆚 {league.name} Matchup")
     st.warning(str(e) if getattr(e, "transient", False)
@@ -123,8 +123,7 @@ with st.sidebar:
     game = games[games["game_id"] == game_id].iloc[0]
 
 # ---------- Sidebar: the season numbers ----------
-reg_weeks = sorted(int(w) for w in pbp_all.loc[~pbp_all["postseason"], "week"].dropna().unique())
-has_post = bool(pbp_all["postseason"].any())
+reg_weeks, has_post = index.reg_weeks, index.has_post
 with st.sidebar:
     st.subheader("Season numbers")
     # The spoiler line: only the weeks before it, and the postseason only once
@@ -132,8 +131,7 @@ with st.sidebar:
     spoiler_week = spoilers.picker(league, season, stamp, "matchup")
 if spoiler_week is not None:
     reg_weeks = [w for w in reg_weeks if w < spoiler_week]
-    has_post = has_post and not (spoilers.pbp_weeks(league, pbp_all[pbp_all["postseason"]])
-                                 >= spoiler_week).any()
+    has_post = has_post and not spoilers.postseason_past(league, index.games, spoiler_week)
     if not reg_weeks and not has_post:
         st.title(f"🆚 {nm(game['away_team'])} @ {nm(game['home_team'])}")
         st.info(f"No games before {spoilers.label(league, season, stamp, spoiler_week)} "
@@ -157,7 +155,7 @@ with st.sidebar:
                    help="Drops plays where the offense's win probability before the snap is "
                         "below the cutoff or above 100% minus it."):
         garbage = st.slider("Win probability cutoff (%)", 1, 25, 10, key="_mu_garbage_wp") / 100
-    st.caption(f"Data as of {stamp}")
+    st.caption(leagues.data_note(league, season, stamp))
 play_filter = PlayFilter((), garbage, None)
 
 with st.spinner("Computing season stats…"):
@@ -178,7 +176,7 @@ tint_note = f"orange for {nm(away)}, blue for {nm(home)}"
 # The college feed has no QB hits (its QB Hit % would only repeat Sack %)
 # and no completion model (CPOE).
 rows = matchup_stats(off_table, tables["missing"])
-sel_plays = leagues.season_plays(league, season, stamp, weeks, part, play_filter)
+sel_plays = leagues.season_plays(league, season, stamp, weeks, part, play_filter, teams=(away, home))
 # Ranked among the same teams as the main tables.
 sit_off = tables["situational_team"][tables["situational_team"].index.isin(off_table.index)]
 sit_def = tables["situational_defense"][tables["situational_defense"].index.isin(def_table.index)]
@@ -215,7 +213,7 @@ injury_note = (f"the week {report_week} reports, as of {avail.as_of or 'the late
 # How each lineup differs from the one behind its season numbers (its games in
 # this selection): the week's report and roster, so also players on a reserve
 # list, who drop off the injury report, and starters coming back.
-_games = leagues.season_plays(league, season, stamp, weeks, part)
+_games = leagues.selection_games(league, season, stamp, weeks, part)
 lineups, lineup_net = {}, {}
 for team in (away, home):
     _ids = _games.loc[(_games["home_team"] == team) | (_games["away_team"] == team), "game_id"].unique()
@@ -291,13 +289,13 @@ st.caption(f"Season numbers: {sel_note} · places among the {n_teams} teams with
 # With a spoiler line, the last one from before the line week's first game.
 _line_day = None
 if spoiler_week is not None:
-    _g = league.games(season, stamp)
+    _g = league.week_list(season, stamp)
     _line_dates = _g.loc[spoilers.game_weeks(league, _g) >= spoiler_week, "game_date"].dropna()
     _line_day = str(_line_dates.min())[:10] if len(_line_dates) else None
 depth_chart = (formation.load_depth_chart(season, before=_line_day) if avail.source
                else pd.DataFrame())
-# The Season simulation's game model (NFL): this game's projected spread, the
-# week's and any two teams', from the weeks before the spoiler line.
+# The Season simulation's game model (NFL): this game's projected spread, from
+# the weeks before the spoiler line. Every game's are on the Team stats page.
 spread_board = None
 if league is leagues.NFL:
     with st.spinner("Projecting the spreads…"):
@@ -421,52 +419,9 @@ if not spread.empty:
                              if _span else "No games played yet this season, so last season's ratings")
                + ", whatever the sidebar's stats, weeks and garbage time."
                + (f" {' and '.join(map(nm, no_status))} {'has' if len(no_status) == 1 else 'have'} no game statuses "
-                  "on the report yet, so Players out counts only roster moves there." if no_status else ""))
-
-    _week_games = spread_board.games[spread_board.games["week"] == _g["week"]]
-    st.markdown(f"**{week}: every spread and what it's made of**")
-    stat_table(style_spread_board(_week_games, season_sim.PARTS, game_id), hide_index=True, pin="Game")
-    st.caption("Each cell names the team it favors and by how many points: blue for the home team, orange for the "
-               "visitors, stronger the more points. **Proj.** is the model's spread, **Line** the betting line (not used "
-               "by the model). **Offense** and **Defense** compare the two teams' EPA/play and points per drive, **Last "
-               "season** their ratings then (it counts less as games are played), **Players out** the injury report's Out "
-               "and Doubtful and the players off the roster since the season numbers.")
-    with st.expander("Any two teams", expanded=False, key="_mu_exp_spread_grid"):
-        _later = season_sim.load_model()["decay"]
-        stat_table(style_spread_grid(spread_board.pairs, spread_board.hfa))
-        st.caption(f"The team on the left at home against the team on top: **+7** is the home team by 7, **−7** the "
-                   f"visitors. Strongest teams first. At a neutral site, take {spread_board.hfa:.0f} points off. "
-                   + (f"For a game further ahead, players off the roster count for {_later['roster'][-1]:.0%} and the "
-                      f"injury report's for {_later['report'][-1]:.0%}: the shares usually still out two months on."
-                      if spread_board.roster_moves else
-                      "Players out aren't counted here once the regular season is over."))
-
-    _check = spreads.load_check()
-    if _check:
-        _m, _l = _check["table"]["Model"], _check["table"]["Betting line"]
-        st.markdown(f"**How good is it?** Over {_m['games']:,} games it hadn't seen ({_check['seasons'].replace('-', '–')}), "
-                    f"the model missed the final margin by **{_m['MAE']:.1f}** points on average and picked "
-                    f"**{_m['picked']:.0%}** of winners; the betting line, {_l['MAE']:.1f} and {_l['picked']:.0%}.")
-        with st.expander("The model against the results and the betting line", expanded=False, key="_mu_exp_spread_check"):
-            _rows = {"Betting line": "Betting line", "Model": "This model", "Model, no injuries": "… without injuries",
-                     "Model, no last season": "… without last season", "Home field only": "Home field only"}
-            stat_table(style_spread_check({n: _check["table"][k] for k, n in _rows.items()}, "Spread"), hide_index=True)
-            _ats, _far = _check["ats"]["0"], _check["ats"]["4"]
-            st.markdown(f"""
-- **The line is better.** The two are {_check['from the line']:.1f} points apart on average, and the model's side of that
-  gap covered {_ats['covered']:.0%} of the time ({_far['covered']:.0%} of the {_far['games']} games they were 4 or more
-  apart): no better than a coin flip, and betting at −110 needs 52.4%.
-- **Its points are real points.** A spread one point bigger has meant {_check['slope']['b']:.2f} points more on the
-  scoreboard, and {_check['cover']['80%']:.0%} of games ended inside its {spreads.RANGE:.0%} range.
-- **One game is mostly luck.** Even the line misses by {_l['MAE']:.1f} points on average.
-- **The playoffs** ({_check['playoffs']['Model']['games']} games): missed by {_check['playoffs']['Model']['MAE']:.1f} points,
-  the line by {_check['playoffs']['Betting line']['MAE']:.1f}.
-""")
-            stat_table(style_spread_check(_check["by season"], "Season"), hide_index=True)
-            st.caption(f"Each game projected from the weeks before it, with its week's injury reports, by the model fitted "
-                       f"on the other seasons ({_check['fitted to'] + 1} on: the model as it is, fitted before them). "
-                       "Winners leaves out ties. The line is the closing one, nflverse's. "
-                       "From `tools/validate_spread.py`.")
+                  "on the report yet, so Players out counts only roster moves there." if no_status else "")
+               + " Every game's spread, any two teams' and how good they've been: the **Team stats** page's "
+                 "Spreads tab.")
 
 # ---------- Availability ----------
 st.subheader("Availability", anchor="availability")

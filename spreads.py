@@ -1,9 +1,10 @@
 """
-The NFL game model's inputs and the Matchup page's projected spreads.
+The NFL game model's inputs and the projected spreads of the Matchup page
+(its game) and Team stats' Spreads tab (every game, any two teams).
 
 The model is the Season simulation's (season_sim.py, models/season_sim.json):
 `prepared()` gathers what it needs from a season for both pages, so a
-regular-season game has the same expected margin on each. `board()` is the Matchup page's: every
+regular-season game has the same expected margin on each. `board()` is the spreads': every
 game not played yet with its margin, what it's made of, the chance to win and
 the betting line, and any two teams set against each other.
 
@@ -83,8 +84,7 @@ def season_numbers(season: int, stamp: str, as_of: int | None) -> tuple:
     """The model's season tables, from the regular-season weeks played
     before `as_of` (None: all of them), opponent-adjusted: (offense,
     defense, the weeks covered), None each before any game."""
-    pbp = leagues.NFL.season_pbp(season, stamp)
-    played = sorted(int(w) for w in pbp.loc[~pbp["postseason"], "week"].dropna().unique())
+    played = leagues.season_index(leagues.NFL, season, stamp).reg_weeks
     weeks = [w for w in played if as_of is None or w < as_of]
     if not weeks:
         return None, None, None
@@ -184,5 +184,5 @@ def board(season: int, stamp: str, as_of: int | None = None) -> Board | None:
     sched = schedule(season)
     if season < FIRST_SEASON or sched.empty:
         return None
-    return _board(season, stamp, leagues.nflverse_stamp("injuries"), as_of,
+    return _board(season, leagues.data_stamp(leagues.NFL, season, stamp), leagues.nflverse_stamp("injuries"), as_of,
                   sim.results_key(sched.loc[sched["result"].notna(), "game_id"]))

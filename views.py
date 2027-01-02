@@ -934,12 +934,11 @@ def _spread_tint(mu: float, full: float = SPREAD_FULL) -> str:
     return f"background-color: rgba({r}, {g}, {b}, {0.08 + 0.62 * min(abs(mu) / full, 1.0):.2f})"
 
 
-def style_spread_board(games: pd.DataFrame, parts: list[str], picked: str | None = None):
+def style_spread_board(games: pd.DataFrame, parts: list[str]):
     """A week's projected spreads as a heat map: a game per row, its
     projected margin and betting line, then what the projection is made of
     (`parts`), each cell naming the team it favors and by how many points
-    ("SF 9.1"), tinted in the home (blue) or away (orange) hue. `picked` (a
-    game_id) is in bold."""
+    ("SF 9.1"), tinted in the home (blue) or away (orange) hue."""
     g = games.reset_index(drop=True)
     cols = {"Proj.": "mu", "Line": "line", **{p: p for p in parts}}
 
@@ -952,11 +951,9 @@ def style_spread_board(games: pd.DataFrame, parts: list[str], picked: str | None
     })
     shown.insert(3, "Win %", [f"{h if p >= 0.5 else a} {max(p, 1 - p):.0%}"
                               for p, h, a in zip(g["p_home"], g["home"], g["away"])])
-    bold = ["font-weight: bold" if i == picked else "" for i in g["game_id"]]
 
     def _colors(col):
-        tints = [_spread_tint(v) for v in g[cols[col.name]]] if col.name in cols else [""] * len(g)
-        return [f"{t}; {b}".strip("; ") for t, b in zip(tints, bold)]
+        return [_spread_tint(v) for v in g[cols[col.name]]] if col.name in cols else [""] * len(g)
 
     return _centered(shown.style.apply(_colors))
 

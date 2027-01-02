@@ -1,5 +1,5 @@
 # Precomputed Season stats for finished NFL and college seasons (season_store.py), published
-# as assets of the `season-store` release, which the app downloads instead of
+# as assets of the `season-store-v2` release, which the app downloads instead of
 # a season's play-by-play (Streamlit Community Cloud starts every deploy with
 # an empty disk). Files carry a hash of the code that built them and the app
 # ignores files from other code, so the store is rebuilt whenever that code
@@ -39,7 +39,7 @@ concurrency:
   cancel-in-progress: true  # a newer push makes these files stale anyway
 
 env:
-  RELEASE: season-store
+  RELEASE: season-store-v2  # leagues.SEASON_STORE_URL
 
 jobs:
   plan:
@@ -78,7 +78,7 @@ jobs:
           gh release view "$RELEASE" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
             gh release create "$RELEASE" -R "$GITHUB_REPOSITORY" --latest=false \
               --title "Season store" \
-              --notes "Precomputed Season stats for finished NFL seasons, read by the app (season_store.py). Built by .github/workflows/season_store.yml."
+              --notes "Precomputed Season stats for finished seasons, read by the app (season_store.py). Built by .github/workflows/season_store.yml."
 
   build:
     needs: plan

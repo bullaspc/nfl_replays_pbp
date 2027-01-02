@@ -1,32 +1,42 @@
 """
-The season store: finished seasons' Season stats tables, precomputed and
-published as GitHub Release assets, so a fresh deploy (Streamlit Community
-Cloud wipes its disk on every reboot and redeploy) reads a ~270 KB file
-instead of downloading a season's play-by-play and computing for ~20s.
+The season store: Season stats, precomputed and published as GitHub Release
+assets, so the pages read a file of a megabyte or two instead of loading a
+season's play-by-play (1.8 GB at peak for a college season) and computing for
+10 s (NFL) to a minute (college).
 
     tools/build_season_store.py builds the files;
-    .github/workflows/season_store.yml publishes them to the release;
-    leagues.season_tables() / season_player_ids() read them.
+    .github/workflows/season_store.yml publishes the finished seasons' and
+    .github/workflows/current_season_store.yml the season under way's;
+    leagues.season_tables(), season_index(), season_plays() and the other
+    season_*() functions read them.
 
-One zip per (league, season, selection), plus a manifest and the player ids
-per season. The stored selections are the ones the Season stats page and its
-comparisons ask for most: no situation filter, all venues, Raw and
-Opponent-adjusted, over regular-season weeks 1–k for every k, the whole
-season with the postseason, and the postseason alone. Anything else is
+Per (league, season):
+
+- a manifest: the code it was built by, the season's games (`GAME_COLS`), its
+  ranked teams and the selections kept;
+- one bundle per selection (`stored_selections()`): regular-season weeks 1–k
+  for every k, the whole season with the postseason, and the postseason alone.
+  Each holds the tables as played ("raw") and opponent-adjusted ("adj"), plus
+  the league-wide numbers the Team tab sets a team against ("extras"); the
+  whole season's (`whole_season()`) also the opponent-adjusted tables without
+  garbage time ("gt_adj": `GARBAGE`, the situation filter used most);
+- a "season" bundle: what splits by game, so any weeks can be taken from it
+  (each game's EPA/play and charting, every 4th down graded, the player ids);
+- "pbp": the mapped play-by-play, from which the pages read one team's games.
+
+Anything else (other situation filters, a venue, weeks from a later one) is
 computed as before. Every file carries the hash of the code that built it
 (`leagues._CODE_VERSION`), and the app only uses files from its own code.
 
-The current season of a league in `leagues.CURRENT_STORE_LEAGUES` (college
-football) is stored too, as "current_*" files: its mapped play-by-play, its
-teams (in the manifest) and the regular-season selections, which take ~40 s
-each to compute for a college season. That data changes with every rebuild of
-the league's release, so these files also carry the data stamp they were
-built from, and the app uses them only while it matches the live stamp.
-.github/workflows/current_season_store.yml rebuilds them when it changes.
+The season under way changes with every rebuild of the league's release, so
+its files also carry the data stamp and a build id in their names
+(`build_id()`): a new build never overwrites the files the app is reading, and
+the app moves to it once its manifest, uploaded last, names it.
 
-Plain data only: parquet tables and JSON, no pickles from the network.
+Plain data only: parquet tables, arrays and JSON, no pickles from the network.
 No Streamlit calls.
 """
+import hashlib
 import io
 import json
 import zipfile
@@ -35,82 +45,125 @@ import pandas as pd
 
 import replay_core as core
 
-FORMAT = 1
-# What a selection's zip holds: its DataFrames by `_season_tables()` key,
+FORMAT = 2
+# What a variant's zip holds: its DataFrames by `_season_tables()` key,
 # and the scalars beside them in meta.json.
 TABLE_KEYS = ("offense", "defense", "passing", "rushing", "receiving", "defenders",
               "kicking", "punting", "usage", "situational_team", "situational_defense")
 PARTS = {"Regular season": "reg", "Both": "both", "Postseason": "post"}
+# One row per game in a manifest, enough to tell a selection's games and teams.
+GAME_COLS = ["game_id", "week", "postseason", "home_team", "away_team"]
+# The situation filter that's stored: garbage time left out at the pages'
+# default cutoff (10%), opponent-adjusted.
+GARBAGE = core.PlayFilter(garbage_wp=0.10)
+VARIANTS = {"raw": (core.NO_FILTER, False), "adj": (core.NO_FILTER, True), "gt_adj": (GARBAGE, True)}
+# The filters whose league-wide extras are stored, by their name in the files.
+FILTERS = {"all": core.NO_FILTER, "gt": GARBAGE}
 
 
-def selection_name(part: str, weeks: tuple[int, int] | None, adjusted: bool) -> str:
-    """A stored selection's name: "reg_1-9_adj", "both_raw", "post_adj"."""
-    tag = "adj" if adjusted else "raw"
-    if part == "Regular season":
-        return f"reg_{weeks[0]}-{weeks[1]}_{tag}"
-    return f"{PARTS[part]}_{tag}"
-
-
-def stored_selections(reg_weeks: list[int]) -> list[tuple[str, tuple[int, int], bool]]:
-    """(part, weeks, adjusted) for every selection the store keeps."""
-    first, last = reg_weeks[0], reg_weeks[-1]
-    out = []
-    for adjusted in (False, True):
-        out += [("Regular season", (first, k), adjusted) for k in reg_weeks]
-        out += [("Both", (first, last), adjusted), ("Postseason", (first, last), adjusted)]
-    return out
-
-
-def lookup(manifest: dict, weeks: tuple[int, int], part: str, play_filter, venue,
-           adjusted: bool) -> str | None:
-    """The stored selection that gives the same tables as this one, or None:
-    no situation filter or venue, and weeks from the season's first (the
-    last clipped to the season's own: weeks 1–18 of a 17-week season are
-    all of it)."""
-    if play_filter != core.NO_FILTER or venue or part not in PARTS:
+def variant(play_filter, venue, adjusted: bool) -> str | None:
+    """The stored variant of a selection's tables, or None."""
+    if venue:
         return None
-    reg = manifest.get("reg_weeks") or []
-    if not reg:
+    return next((k for k, (f, adj) in VARIANTS.items() if f == play_filter and adj == bool(adjusted)), None)
+
+
+def filter_name(play_filter) -> str | None:
+    """The stored extras for a situation filter, or None."""
+    return next((k for k, f in FILTERS.items() if f == play_filter), None)
+
+
+def selection_name(part: str, weeks: tuple[int, int] | None) -> str:
+    """A stored selection's name: "reg_1-9", "both", "post"."""
+    return f"reg_{weeks[0]}-{weeks[1]}" if part == "Regular season" else PARTS[part]
+
+
+def stored_selections(reg_weeks: list[int], has_post: bool = True) -> list[tuple[str, tuple[int, int]]]:
+    """(part, weeks) for every selection the store keeps: Both and Postseason
+    only once there are postseason games (before, `lookup` answers Both with
+    the whole regular season)."""
+    first, last = reg_weeks[0], reg_weeks[-1]
+    out = [("Regular season", (first, k)) for k in reg_weeks]
+    return out + ([("Both", (first, last)), ("Postseason", (first, last))] if has_post else [])
+
+
+def whole_season(part: str, weeks: tuple[int, int], reg_weeks: list[int]) -> bool:
+    """Whether a selection runs from the season's first week to its last, with
+    or without the postseason: the ones kept without garbage time too."""
+    return part != "Postseason" and tuple(weeks) == (reg_weeks[0], reg_weeks[-1])
+
+
+def lookup(reg_weeks: list[int], has_post: bool, weeks: tuple[int, int], part: str) -> str | None:
+    """The stored selection with the same games as this one, or None: weeks
+    from the season's first (the last clipped to the season's own: weeks
+    1–18 of a 17-week season are all of it)."""
+    if part not in PARTS or not reg_weeks:
         return None
     if part == "Postseason":
-        return selection_name(part, None, adjusted)
-    lo, hi = int(weeks[0]), min(int(weeks[1]), reg[-1])
-    if lo > reg[0] or hi < lo:  # starts later than week 1: not stored
+        return selection_name(part, None) if has_post else None
+    lo, hi = int(weeks[0]), min(int(weeks[1]), reg_weeks[-1])
+    if lo > reg_weeks[0] or hi < reg_weeks[0]:  # starts later than week 1: not stored
         return None
-    if part == "Both":
-        if hi != reg[-1]:
-            return None
-        if manifest.get("has_post", True):
-            return selection_name(part, None, adjusted)
-        part = "Regular season"  # no postseason games yet: the same plays
-    hi = max(w for w in reg if w <= hi) if any(w <= hi for w in reg) else None
-    return selection_name(part, (reg[0], hi), adjusted) if hi is not None else None
+    if part == "Both" and has_post:
+        return selection_name(part, None) if hi == reg_weeks[-1] else None
+    return selection_name("Regular season", (reg_weeks[0], max(w for w in reg_weeks if w <= hi)))
 
 
-def current_selections(reg_weeks: list[int], has_post: bool) -> list[tuple[str, tuple[int, int], bool]]:
-    """(part, weeks, adjusted) the current season's store keeps: regular-season
-    weeks 1–k for every k, Raw and Opponent-adjusted (the Season stats page's
-    defaults, the Matchup page's and the replay preview's weeks before a
-    game), plus Both and Postseason once there are postseason games (before,
-    `lookup` answers Both with the whole regular season)."""
-    return [sel for sel in stored_selections(reg_weeks) if has_post or sel[0] == "Regular season"]
+def season_games(pbp: pd.DataFrame) -> pd.DataFrame:
+    """`GAME_COLS`, a row per game of a season's play-by-play."""
+    g = pbp.groupby("game_id", sort=True)[GAME_COLS[1:]].first().reset_index()
+    return g[GAME_COLS].astype({"postseason": bool})
 
 
-def current(name: str) -> str:
-    """The current season's file for a selection or "manifest" / "pbp"."""
-    return f"current_{name}"
+def build_id(code: str, *stamps: str) -> str:
+    """Names one build of the season under way: its code and its data's stamps."""
+    return hashlib.sha256("|".join((code, *stamps)).encode()).hexdigest()[:10]
 
 
-def asset_name(league: str, season: int, what: str) -> str:
-    """"NFL_2023_reg_1-9_adj.zip", "NFL_2023_ids.zip", "NFL_2023_manifest.json",
-    "College_football_2026_current_manifest.json"."""
-    ext = "json" if what.endswith("manifest") else "zip"
-    return f"{league.replace(' ', '_')}_{season}_{what}.{ext}"
+def manifest(code: str, games: pd.DataFrame, teams: pd.Series, selections: list[str], **more) -> dict:
+    """A season's manifest. `more`, for the season under way: season, stamp,
+    chart_stamp and build."""
+    cols = {c: games[c].tolist() for c in GAME_COLS}
+    return {"format": FORMAT, "code": code, "games": cols,
+            "teams": {str(k): v for k, v in teams.items()}, "selections": selections, **more}
 
 
-def _parquet(df: pd.DataFrame) -> bytes:
+def asset_name(league: str, season: int, what: str, build: str = "") -> str:
+    """"NFL_2023_reg_1-9.zip", "NFL_2023_manifest.json"; the season under
+    way's carry their build: "NFL_2026_3f9c0a1b2c_reg_1-9.zip" (its manifest doesn't)."""
+    if what == "manifest":
+        return f"{league.replace(' ', '_')}_{season}_manifest.json"
+    return "_".join(x for x in (league.replace(" ", "_"), str(season), build, what) if x) + ".zip"
+
+
+def pack_bundle(members: dict[str, bytes], code: str, stamp: str | None = None) -> bytes:
+    """Packed files (`pack_tables`, `pack_tree`) in one zip, by name."""
     buf = io.BytesIO()
-    df.to_parquet(buf)
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:  # the members are compressed already
+        for name, data in members.items():
+            z.writestr(name, data)
+        z.writestr("meta.json", json.dumps({"format": FORMAT, "code": code, "stamp": stamp}))
+    return buf.getvalue()
+
+
+def valid(data: bytes, code: str, stamp: str | None = None) -> bool:
+    """Whether a downloaded zip was built by `code` (from the data `stamp`)."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            return _current(json.loads(z.read("meta.json")), code, stamp)
+    except (zipfile.BadZipFile, KeyError, ValueError):
+        return False
+
+
+def member(data: bytes, name: str) -> bytes | None:
+    """One of `pack_bundle()`'s files, None if it isn't there."""
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        return z.read(name) if name in z.namelist() else None
+
+
+def _parquet(df: pd.DataFrame, **kw) -> bytes:
+    buf = io.BytesIO()
+    df.to_parquet(buf, **kw)
     return buf.getvalue()
 
 
@@ -152,22 +205,29 @@ def unpack_tables(data: bytes, code: str, stamp: str | None = None) -> dict | No
     return tables
 
 
+ROW_GROUP = 10_000
+
+
+def frame_file(df: pd.DataFrame) -> bytes:
+    """A season's play-by-play as a parquet file, in groups of `ROW_GROUP`
+    rows: reading one team's games then doesn't hold the whole season."""
+    return _parquet(df, row_group_size=ROW_GROUP)
+
+
 def pack_frame(df: pd.DataFrame, code: str, stamp: str | None = None) -> bytes:
-    """One DataFrame (the season's player ids, the current season's
-    play-by-play) with the code hash and the data stamp."""
+    """One DataFrame (a season's play-by-play) with the code hash and the
+    data stamp."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
-        z.writestr("data.parquet", _parquet(df))
+        z.writestr("data.parquet", frame_file(df))
         z.writestr("meta.json", json.dumps({"format": FORMAT, "code": code, "stamp": stamp}))
     return buf.getvalue()
 
 
-def unpack_frame(data: bytes, code: str, stamp: str | None = None) -> pd.DataFrame | None:
-    with zipfile.ZipFile(io.BytesIO(data)) as z:
-        meta = json.loads(z.read("meta.json"))
-        if not _current(meta, code, stamp):
-            return None
-        return pd.read_parquet(io.BytesIO(z.read("data.parquet")))
+def frame_bytes(data: bytes, code: str, stamp: str | None = None) -> bytes | None:
+    """`pack_frame()`'s parquet file, or None if it was built by other code
+    or from other data."""
+    return member(data, "data.parquet") if valid(data, code, stamp) else None
 
 
 # ---------- Percentile baselines ----------

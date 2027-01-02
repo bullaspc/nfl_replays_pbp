@@ -40,16 +40,19 @@ def game_weeks(league, games: pd.DataFrame) -> pd.Series:
     return week_keys(league, games["week"], post)
 
 
-def pbp_weeks(league, pbp: pd.DataFrame) -> pd.Series:
-    """`week_keys()` of a season's play-by-play rows (`League.season_pbp()`)."""
-    return week_keys(league, pbp["week"], pbp["postseason"])
+def postseason_past(league, games: pd.DataFrame, line: int) -> bool:
+    """Whether any postseason game of a season (`leagues.SeasonIndex.games`)
+    is from the line's week or later: the pages then leave the postseason
+    out, since it isn't picked by week."""
+    post = games[games["postseason"]]
+    return bool((week_keys(league, post["week"], post["postseason"]) >= line).any())
 
 
 def season_weeks(league, season: int, stamp: str) -> dict[int, str]:
     """The season's weeks with a game kicked off, in order: week → label
     ("Week 7", college's "Postseason"); empty if the games can't be listed."""
     try:
-        g = league.games(season, stamp)
+        g = league.week_list(season, stamp)
     except leagues.GameLoadError:
         return {}
     if g.empty or "week" not in g.columns:
